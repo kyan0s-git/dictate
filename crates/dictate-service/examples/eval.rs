@@ -293,7 +293,7 @@ fn eval_case(
     if let Ok(reference) = std::fs::read_to_string(sets.join(format!("{name}.txt"))) {
         let s = dictate_bench::wer::score(&reference, &hyp_text);
         v["wer"] = json!(round4(s.wer()));
-        v["wer_stats"] = serde_json::to_value(&s).unwrap_or(Value::Null);
+        v["wer_stats"] = serde_json::to_value(s).unwrap_or(Value::Null);
     }
 
     let hyp_turns: Vec<SpeakerTurn> = doc
@@ -320,7 +320,7 @@ fn eval_case(
         let s250 = dictate_bench::der::score(&reference, &hyp_turns, 10, 250);
         v["der"] = json!(round4(s.der()));
         v["der_collar_250ms"] = json!(round4(s250.der()));
-        v["der_stats"] = serde_json::to_value(&s).unwrap_or(Value::Null);
+        v["der_stats"] = serde_json::to_value(s).unwrap_or(Value::Null);
     }
     svc.delete_session(id)?;
     Ok(v)
