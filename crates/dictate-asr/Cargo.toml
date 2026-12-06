@@ -1,4 +1,21 @@
 [package]
 name = "dictate-asr"
-version = "0.1.0"
-edition = "2021"
+description = "ASR engines (live + final pass), long-form chunking, hallucination guards, vocabulary biasing, ROVER"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+sherpa = ["dep:sherpa-onnx", "dictate-diar/sherpa"]
+
+[dependencies]
+dictate-core.workspace = true
+dictate-align.workspace = true
+dictate-diar.workspace = true
+serde.workspace = true
+tracing.workspace = true
+sherpa-onnx = { version = "2", optional = true }
+
+[lints]
+workspace = true

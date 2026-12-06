@@ -1,4 +1,21 @@
 [package]
 name = "dictate-diar"
-version = "0.1.0"
-edition = "2021"
+description = "VAD, speaker diarization (offline + online), clustering and channel-aware labelling"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# ONNX models via sherpa-onnx (downloads prebuilt native libs at build time).
+sherpa = ["dep:sherpa-onnx"]
+
+[dependencies]
+dictate-core.workspace = true
+dictate-align.workspace = true
+serde.workspace = true
+tracing.workspace = true
+sherpa-onnx = { version = "2", optional = true }
+
+[lints]
+workspace = true

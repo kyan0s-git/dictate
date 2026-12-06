@@ -1,4 +1,24 @@
 [package]
 name = "dictate-store"
-version = "0.1.0"
-edition = "2021"
+description = "Encrypted SQLite store: sessions, transcripts, notes, jobs, search, audit, retention"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dictate-core.workspace = true
+dictate-crypto.workspace = true
+rusqlite.workspace = true
+zstd.workspace = true
+postcard.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+time.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

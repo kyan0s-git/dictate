@@ -1,0 +1,152 @@
+//! Long-form transcription with VAD chunking, retries, gaps and checkpoints
+//! (SPEC §5.2, §8.3).
+
+use crate::{guards, AsrEngine, DecodeOptions};
+use dictate_core::{DictateError, Result, Word};
+use dictate_diar::vad::{chunk_spans, SpeechSpan, Vad};
+
+const RATE: usize = 16_000;
+
+#[derive(Debug, Clone)]
+pub struct LongformOptions {
+    pub pad_ms: u64,
+    /// Skip chunks before this index (resume after a crash).
+    pub resume_from_chunk: usize,
+    /// Apply hallucination guards.
+    pub guards: bool,
+}
+
+impl Default for LongformOptions {
+    fn default() -> Self {
+        Self { pad_ms: 200, resume_from_chunk: 0, guards: true }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LongformResult {
+    pub words: Vec<Word>,
+    /// Time ranges (ms) that could not be transcribed.
+    pub gaps: Vec<(u64, u64)>,
+    pub chunks_total: usize,
+}
+
+/// Plan ASR chunks for `pcm` (sample ranges).
+pub fn plan_chunks(engine: &dyn AsrEngine, vad: &mut dyn Vad, pcm: &[f32], pad_ms: u64) -> Result<Vec<SpeechSpan>> {
+    let spans = vad.detect(pcm)?;
+    let max_len = (engine.max_chunk_secs() * RATE as f32) as usize;
+    Ok(chunk_spans(&spans, pcm.len(), max_len.max(RATE), (pad_ms as usize * RATE) / 1000))
+}
+
+fn ms(sample: usize) -> u64 {
+    (sample as u64 * 1000) / RATE as u64
+}
+
+fn decode_with_retry(engine: &mut dyn AsrEngine, pcm: &[f32], span: SpeechSpan, opts: &DecodeOptions, depth: u8) -> (Vec<Word>, Vec<(u64, u64)>) {
+    let slice = &pcm[span.start..span.end];
+    match engine.transcribe(slice, ms(span.start), opts) {
+        Ok(w) => (w, Vec::new()),
+        Err(e) if depth < 2 && span.end - span.start > RATE * 2 => {
+            tracing::warn!(code = %e.code(), depth, "chunk failed; retrying in halves");
+            let mid = span.start + (span.end - span.start) / 2;
+            let (mut w1, mut g1) = decode_with_retry(engine, pcm, SpeechSpan { start: span.start, end: mid }, opts, depth + 1);
+            let (w2, g2) = decode_with_retry(engine, pcm, SpeechSpan { start: mid, end: span.end }, opts, depth + 1);
+            w1.extend(w2);
+            g1.extend(g2);
+            (w1, g1)
+        }
+        Err(e) => {
+            tracing::error!(code = %e.code(), "chunk could not be transcribed; recording gap");
+            (Vec::new(), vec![(ms(span.start), ms(span.end))])
+        }
+    }
+}
+
+/// Transcribe `pcm` chunk by chunk. `on_chunk(index, total, words_so_far)`
+/// is called after every chunk so the caller can checkpoint and report
+/// progress; returning an error cancels the job.
+pub fn transcribe_long(
+    engine: &mut dyn AsrEngine,
+    vad: &mut dyn Vad,
+    pcm: &[f32],
+    decode: &DecodeOptions,
+    opts: &LongformOptions,
+    prior_words: Vec<Word>,
+    mut on_chunk: impl FnMut(usize, usize, &[Word]) -> Result<()>,
+) -> Result<LongformResult> {
+    let chunks = plan_chunks(engine, vad, pcm, opts.pad_ms)?;
+    let total = chunks.len();
+    let mut words = prior_words;
+    let mut gaps = Vec::new();
+    let mut failed_chunks = 0usize;
+    let mut attempted = 0usize;
+    for (i, span) in chunks.iter().enumerate().skip(opts.resume_from_chunk) {
+        let (mut w, g) = decode_with_retry(engine, pcm, *span, decode, 0);
+        attempted += 1;
+        if w.is_empty() && !g.is_empty() {
+            failed_chunks += 1;
+        }
+        if opts.guards {
+            let speech = [(ms(span.start), ms(span.end))];
+            w = guards::apply(w, &speech);
+        }
+        words.extend(w);
+        gaps.extend(g);
+        on_chunk(i + 1, total, &words)?;
+    }
+    words.sort_by_key(|w| w.start_ms);
+    if attempted > 0 && failed_chunks == attempted {
+        return Err(DictateError::Inference("no chunk could be transcribed".into()));
+    }
+    Ok(LongformResult { words, gaps, chunks_total: total })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock::ScriptedEngine;
+    use dictate_diar::vad::EnergyVad;
+
+    fn speech(secs: usize) -> Vec<f32> {
+        let mut x = Vec::new();
+        for s in 0..secs {
+            let loud = s % 3 != 2; // 2 s speech, 1 s pause
+            x.extend((0..RATE).map(|i| if loud { (i as f32 * 0.07).sin() * 0.3 } else { 0.0003 }));
+        }
+        x
+    }
+
+    #[test]
+    fn chunks_checkpoints_and_resume() -> Result<()> {
+        let pcm = speech(9);
+        let mut eng = ScriptedEngine::words_per_second(2.0);
+        let mut vad = EnergyVad::default();
+        let mut calls = Vec::new();
+        let r = transcribe_long(&mut eng, &mut vad, &pcm, &DecodeOptions::default(), &LongformOptions::default(), vec![], |i, n, _| {
+            calls.push((i, n));
+            Ok(())
+        })?;
+        assert!(r.chunks_total >= 1 && !r.words.is_empty() && r.gaps.is_empty());
+        assert_eq!(calls.last().map(|c| c.0), Some(r.chunks_total));
+        // Resume from the last chunk only.
+        let opts = LongformOptions { resume_from_chunk: r.chunks_total - 1, ..Default::default() };
+        let mut eng2 = ScriptedEngine::words_per_second(2.0);
+        let r2 = transcribe_long(&mut eng2, &mut vad, &pcm, &DecodeOptions::default(), &opts, vec![], |_, _, _| Ok(()))?;
+        assert_eq!(eng2.calls, 1);
+        assert!(r2.words.len() <= r.words.len());
+        Ok(())
+    }
+
+    #[test]
+    fn failing_chunks_become_gaps() -> Result<()> {
+        let pcm = speech(9);
+        let mut eng = ScriptedEngine::words_per_second(2.0);
+        eng.fail_when_longer_than_s = Some(1.5);
+        let r = transcribe_long(&mut eng, &mut EnergyVad::default(), &pcm, &DecodeOptions::default(), &LongformOptions::default(), vec![], |_, _, _| Ok(()))?;
+        assert!(!r.words.is_empty(), "halved retries should succeed");
+        let mut always = ScriptedEngine::words_per_second(2.0);
+        always.fail_when_longer_than_s = Some(0.0);
+        let res = transcribe_long(&mut always, &mut EnergyVad::default(), &pcm, &DecodeOptions::default(), &LongformOptions::default(), vec![], |_, _, _| Ok(()));
+        assert!(res.is_err());
+        Ok(())
+    }
+}
