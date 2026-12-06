@@ -1389,8 +1389,10 @@ dependencies = [
 name = "dictate-service"
 version = "0.1.0"
 dependencies = [
+ "dictate-align",
  "dictate-asr",
  "dictate-audio",
+ "dictate-bench",
  "dictate-core",
  "dictate-crypto",
  "dictate-llm",
