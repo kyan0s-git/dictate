@@ -16,6 +16,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # audiopus_sys vendors an Opus CMakeLists that CMake 4 rejects.
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+  # Native code must target the app's minimum macOS (tauri.conf.json), not the runner's.
+  MACOSX_DEPLOYMENT_TARGET: "13.0"
 
 jobs:
   rust:
