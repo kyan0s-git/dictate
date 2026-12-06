@@ -1,0 +1,168 @@
+//! Model manifest (SPEC §11.2): a signed JSON list of models with per-file
+//! SHA-256. Downloads happen in the app; this module verifies.
+
+use base64::Engine as _;
+use dictate_core::{DictateError, Result, Tier};
+use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Vad,
+    LiveAsr,
+    FinalAsr,
+    Segmentation,
+    Embedding,
+    Denoiser,
+    Llm,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelFile {
+    /// Path relative to the model's directory.
+    pub path: String,
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelEntry {
+    pub id: String,
+    pub version: String,
+    pub role: Role,
+    /// Backend-specific kind: moonshine, nemo_transducer, whisper, silero,
+    /// pyannote, speaker_embedding, gtcrn, gguf …
+    pub kind: String,
+    pub license: String,
+    pub tiers: Vec<Tier>,
+    pub languages: Vec<String>,
+    pub files: Vec<ModelFile>,
+}
+
+impl ModelEntry {
+    pub fn total_size(&self) -> u64 {
+        self.files.iter().map(|f| f.size).sum()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Manifest {
+    pub schema: u32,
+    pub min_app_version: String,
+    pub models: Vec<ModelEntry>,
+}
+
+/// Wire format: `{"manifest": <Manifest>, "signature": <base64 Ed25519 over the
+/// exact UTF-8 bytes of the "manifest" value as served>}`. The signed bytes
+/// are kept verbatim (no re-serialisation).
+#[derive(Debug, Deserialize)]
+struct Signed<'a> {
+    #[serde(borrow)]
+    manifest: &'a serde_json::value::RawValue,
+    signature: String,
+}
+
+pub fn verify_manifest(signed_json: &str, public_key_b64: &str) -> Result<Manifest> {
+    let crypto = |m: &str| DictateError::Crypto(format!("manifest: {m}"));
+    let signed: Signed<'_> = serde_json::from_str(signed_json).map_err(|e| crypto(&e.to_string()))?;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let pk: [u8; 32] = b64.decode(public_key_b64).map_err(|_| crypto("bad key"))?.try_into().map_err(|_| crypto("bad key length"))?;
+    let key = VerifyingKey::from_bytes(&pk).map_err(|_| crypto("bad key"))?;
+    let sig: [u8; 64] = b64.decode(&signed.signature).map_err(|_| crypto("bad signature"))?.try_into().map_err(|_| crypto("bad signature length"))?;
+    key.verify(signed.manifest.get().as_bytes(), &Signature::from_bytes(&sig)).map_err(|_| crypto("signature does not verify"))?;
+    serde_json::from_str(signed.manifest.get()).map_err(|e| crypto(&e.to_string()))
+}
+
+pub fn sha256_file(path: &Path) -> Result<String> {
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex::encode(h.finalize()))
+}
+
+/// Check every file of an installed model.
+pub fn verify_installed(entry: &ModelEntry, dir: &Path) -> Result<()> {
+    for f in &entry.files {
+        let p = dir.join(&f.path);
+        let got = sha256_file(&p).map_err(|_| DictateError::Model(format!("{}: missing {}", entry.id, f.path)))?;
+        if !got.eq_ignore_ascii_case(&f.sha256) {
+            return Err(DictateError::Model(format!("{}: {} failed hash check", entry.id, f.path)));
+        }
+    }
+    Ok(())
+}
+
+/// Default model id per role for a hardware tier (SPEC §12.1).
+pub fn defaults_for<'a>(manifest: &'a Manifest, tier: Tier, language: &str) -> Vec<&'a ModelEntry> {
+    use std::collections::HashMap;
+    let mut by_role: HashMap<Role, &ModelEntry> = HashMap::new();
+    for m in &manifest.models {
+        let lang_ok = m.languages.is_empty() || m.languages.iter().any(|l| l == language || l == "*");
+        if !lang_ok || !m.tiers.contains(&tier) {
+            continue;
+        }
+        by_role.entry(m.role).or_insert(m);
+    }
+    let mut v: Vec<_> = by_role.into_values().collect();
+    v.sort_by_key(|m| format!("{:?}", m.role));
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+
+    #[test]
+    fn signed_manifest_roundtrip_and_tamper() -> Result<()> {
+        let sk = SigningKey::from_bytes(&[7u8; 32]);
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let body = r#"{"schema":1,"min_app_version":"0.1.0","models":[{"id":"silero","version":"5","role":"vad","kind":"silero","license":"MIT","tiers":["A","B","C"],"languages":[],"files":[]}]}"#;
+        let sig = b64.encode(sk.sign(body.as_bytes()).to_bytes());
+        let pk = b64.encode(sk.verifying_key().to_bytes());
+        let signed = format!(r#"{{"manifest":{body},"signature":"{sig}"}}"#);
+        let m = verify_manifest(&signed, &pk)?;
+        assert_eq!(m.models[0].id, "silero");
+        assert_eq!(defaults_for(&m, Tier::A, "en").len(), 1);
+        let tampered = signed.replace("\"MIT\"", "\"GPL\"");
+        assert!(verify_manifest(&tampered, &pk).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn file_hash() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        std::fs::write(d.path().join("a.onnx"), b"abc")?;
+        let e = ModelEntry {
+            id: "x".into(),
+            version: "1".into(),
+            role: Role::Vad,
+            kind: "silero".into(),
+            license: "MIT".into(),
+            tiers: vec![Tier::A],
+            languages: vec![],
+            files: vec![ModelFile {
+                path: "a.onnx".into(),
+                url: String::new(),
+                sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+                size: 3,
+            }],
+        };
+        verify_installed(&e, d.path())?;
+        std::fs::write(d.path().join("a.onnx"), b"abd")?;
+        assert!(verify_installed(&e, d.path()).is_err());
+        Ok(())
+    }
+}

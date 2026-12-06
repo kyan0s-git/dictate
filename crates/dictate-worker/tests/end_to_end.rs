@@ -1,0 +1,141 @@
+//! End-to-end: record → crash → recover → finalise (in-process and through
+//! the real worker binary, including killing the worker mid-job).
+
+use dictate_audio::spool::{SpoolWriter, SyncPolicy};
+use dictate_core::{Result, SessionSource, SessionState, Tier, Transition};
+use dictate_crypto::Key;
+use dictate_store::{JobStatus, Store};
+use dictate_worker::paths::AppPaths;
+use dictate_worker::pipeline::{self, NullSink};
+use dictate_worker::protocol::{read_msg, write_msg, Event, Request, PROTOCOL_VERSION};
+use std::io::{BufReader, BufWriter};
+use std::process::{Command, Stdio};
+
+/// 2 s "speech" / 1 s pause pattern, mono i16.
+fn speechlike(secs: usize) -> Vec<i16> {
+    let mut x = Vec::new();
+    for s in 0..secs {
+        let loud = s % 3 != 2;
+        x.extend((0..16_000).map(|i| if loud { (((i as f32) * 0.07).sin() * 9000.0) as i16 } else { 3 }));
+    }
+    x
+}
+
+fn setup(secs: usize, crash: bool) -> Result<(tempfile::TempDir, AppPaths, Key, dictate_core::SessionId)> {
+    let dir = tempfile::tempdir()?;
+    let paths = AppPaths::new(dir.path());
+    paths.ensure()?;
+    let master = Key::generate();
+    let mut store = Store::open(&paths.db(), master.clone())?;
+    let ws = store.create_workspace("Bio 101", "course", &Default::default())?;
+    let s = store.create_session(&ws.id, "Untitled lecture", SessionSource::Mic)?;
+    store.transition(s.id, Transition::Start, serde_json::json!({}))?;
+    let key = store.session_key(s.id)?;
+    let mut w = SpoolWriter::create(&paths.spool(s.id), &key, *s.id.0.as_bytes(), 1, 16_000, SyncPolicy::EveryChunk)?;
+    w.write(&speechlike(secs))?;
+    if crash {
+        drop(w); // app killed: no clean close, session left in Recording
+        store.transition(s.id, Transition::CrashDetected, serde_json::json!({}))?;
+    } else {
+        w.finish()?;
+        store.transition(s.id, Transition::Stop, serde_json::json!({}))?;
+    }
+    Ok((dir, paths, master, s.id))
+}
+
+#[test]
+fn in_process_finalise_after_crash() -> Result<()> {
+    let (_d, paths, master, id) = setup(12, true)?;
+    let mut store = Store::open(&paths.db(), master)?;
+    assert_eq!(store.sessions_needing_recovery()?.len(), 1);
+    let mut engines = dictate_worker::engines::load(&paths, Tier::A, 2, true)?;
+    pipeline::finalize(&mut store, &paths, &mut engines, id, &mut NullSink)?;
+
+    let row = store.session(id)?;
+    assert_eq!(row.state, SessionState::Ready);
+    assert!(row.duration_ms >= 11_000, "recovered audio kept: {}", row.duration_ms);
+    let (_, doc) = store.latest_transcript(id)?.ok_or_else(|| dictate_core::DictateError::NotFound("t".into()))?;
+    assert!(!doc.segments.is_empty());
+    let note = store.latest_note(id)?.ok_or_else(|| dictate_core::DictateError::NotFound("n".into()))?;
+    assert_eq!(note.template, "lecture");
+    assert!(!paths.spool(id).exists(), "spool removed after transcode");
+    assert!(paths.opus(id, 0).exists());
+    assert!(store.jobs(id)?.iter().all(|j| j.status == JobStatus::Done));
+    assert!(!store.search("review", 10)?.is_empty());
+
+    // Re-run from warm (Opus) storage works too.
+    pipeline::reset_stages(&store, id, "asr")?;
+    pipeline::finalize(&mut store, &paths, &mut engines, id, &mut NullSink)?;
+    assert_eq!(store.session(id)?.state, SessionState::Ready);
+    Ok(())
+}
+
+fn spawn_worker(paths: &AppPaths, master: &Key) -> Result<(std::process::Child, BufWriter<std::process::ChildStdin>, BufReader<std::process::ChildStdout>)> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dictate-worker")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    let mut tx = BufWriter::new(child.stdin.take().ok_or_else(|| dictate_core::DictateError::Internal("stdin".into()))?);
+    let mut rx = BufReader::new(child.stdout.take().ok_or_else(|| dictate_core::DictateError::Internal("stdout".into()))?);
+    write_msg(
+        &mut tx,
+        &Request::Hello {
+            protocol: PROTOCOL_VERSION,
+            data_dir: paths.root.to_string_lossy().into_owned(),
+            master_key_hex: hex::encode(master.as_bytes()),
+            tier: Tier::A,
+            threads: 1,
+            demo_mode: true,
+        },
+    )?;
+    assert!(matches!(read_msg::<_, Event>(&mut rx)?, Some(Event::Ready { .. })));
+    Ok((child, tx, rx))
+}
+
+#[test]
+fn worker_killed_mid_asr_resumes_from_checkpoint() -> Result<()> {
+    let (_d, paths, master, id) = setup(60, false)?;
+
+    // First run: kill the worker after a few ASR chunks.
+    let (mut child, mut tx, mut rx) = spawn_worker(&paths, &master)?;
+    write_msg(&mut tx, &Request::Finalize { session_id: id })?;
+    let mut seen = 0;
+    while let Some(ev) = read_msg::<_, Event>(&mut rx)? {
+        if let Event::Progress { stage, done, .. } = ev {
+            if stage == "asr" && done >= 3 {
+                seen = done;
+                break;
+            }
+        }
+    }
+    child.kill()?;
+    child.wait()?;
+    assert!(seen >= 3);
+    {
+        let store = Store::open(&paths.db(), master.clone())?;
+        let asr = store.jobs(id)?.into_iter().find(|j| j.stage == "asr").ok_or_else(|| dictate_core::DictateError::NotFound("job".into()))?;
+        assert_eq!(asr.status, JobStatus::Running);
+        assert!(asr.checkpoint.is_some(), "checkpoint saved before kill");
+        assert!(store.integrity_check()?);
+    }
+
+    // Second run completes, resuming (first progress event is past chunk 1).
+    let (mut child, mut tx, mut rx) = spawn_worker(&paths, &master)?;
+    write_msg(&mut tx, &Request::Finalize { session_id: id })?;
+    let mut first_asr_progress = None;
+    let mut ok = false;
+    while let Some(ev) = read_msg::<_, Event>(&mut rx)? {
+        match ev {
+            Event::Progress { stage, done, .. } if stage == "asr" && first_asr_progress.is_none() => first_asr_progress = Some(done),
+            Event::Finished { ok: o, .. } => {
+                ok = o;
+                break;
+            }
+            _ => {}
+        }
+    }
+    write_msg(&mut tx, &Request::Shutdown)?;
+    child.wait()?;
+    assert!(ok);
+    assert!(first_asr_progress.is_some_and(|d| d > seen), "resumed at {first_asr_progress:?}, killed after {seen}");
+    let store = Store::open(&paths.db(), master)?;
+    assert_eq!(store.session(id)?.state, SessionState::Ready);
+    Ok(())
+}
