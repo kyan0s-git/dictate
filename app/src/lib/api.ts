@@ -1,0 +1,163 @@
+// Typed wrappers over the Rust commands (app/src-tauri/src/commands.rs).
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+export type Tier = "A" | "B" | "C";
+export type SessionState = "idle" | "recording" | "paused" | "finalizing" | "ready" | "needs_attention" | "recovering";
+
+export interface UiError { code: string; message: string; action: string }
+
+export interface AppStatus {
+  version: string;
+  locked: boolean;
+  needs_passphrase: boolean;
+  first_run: boolean;
+  key_source: "os_keychain" | "passphrase" | null;
+  tier: Tier | null;
+  demo_mode: boolean;
+  recording: string | null;
+  queue_len: number;
+}
+
+export interface Policy {
+  audio_retention_days: number | null;
+  session_retention_days: number | null;
+  allow_cloud_llm: boolean;
+  allow_voiceprints: boolean;
+  redaction: "off" | "exports_and_cloud" | "everywhere";
+}
+
+export interface Workspace { id: string; name: string; kind: "course" | "project" | "personal"; policy: Policy }
+
+export interface SessionRow {
+  id: string;
+  workspace_id: string;
+  folder_id: string | null;
+  title: string;
+  state: SessionState;
+  source: "mic" | "system" | "both" | "import";
+  language: string | null;
+  started_at: number | null;
+  ended_at: number | null;
+  duration_ms: number;
+  created_at: number;
+  tags: string[];
+}
+
+export interface Word { text: string; start_ms: number; end_ms: number; confidence: number; speaker: number | null; overlap?: boolean }
+export interface Segment { id: number; speaker: number | null; start_ms: number; end_ms: number; words: Word[] }
+export interface TranscriptDoc { language: string | null; model_ids: string[]; segments: Segment[]; gaps: [number, number][] }
+
+export interface NoteItem { text: string; citations: number[]; verified: boolean }
+export interface NoteSection { key: string; title: string; items: NoteItem[] }
+export interface NoteDoc { template: string; title: string | null; summary: string; sections: NoteSection[]; generator: string; dropped_unsupported: number }
+
+export interface JobRow { stage: string; status: "pending" | "running" | "done" | "failed" | "skipped"; attempt: number; error_code: string | null }
+
+export interface SessionDetail {
+  session: SessionRow;
+  transcript_kind: "live" | "final" | "edited" | null;
+  transcript: TranscriptDoc | null;
+  note: { id: number; template: string; model_id: string; created_at: number; body: NoteDoc } | null;
+  speakers: [number, string][];
+  jobs: JobRow[];
+  markers: [number, string][];
+  template: string | null;
+}
+
+export interface SearchHit { session_id: string; session_title: string; seg_id: number; start_ms: number; snippet: string }
+export interface Device { name: string; is_default: boolean; is_loopback: boolean }
+export interface CatalogEntry {
+  id: string; version: string; role: string; kind: string; license: string;
+  tiers: Tier[]; languages: string[]; size: number;
+  installed: boolean; recommended: boolean; installing: boolean;
+}
+export interface RecorderStatus {
+  session_id: string; elapsed_ms: number; levels_dbfs: number[]; clipped: boolean;
+  paused: boolean; disk: "ok" | "low" | "very_low" | "full"; captions_dropped_ms: number;
+}
+export interface Caption { kind: "partial" | "final"; start_ms: number; text: string }
+export interface AuditRecord { at: string; actor: string; action: string; object: string; hash: string }
+
+export type ExportFormat = "markdown" | "txt" | "srt" | "vtt" | "json";
+
+export const api = {
+  appStatus: () => invoke<AppStatus>("app_status"),
+  unlock: (passphrase: string) => invoke<void>("unlock", { passphrase }),
+  setTier: (tier: Tier | null) => invoke<void>("set_tier", { tier }),
+  listWorkspaces: () => invoke<Workspace[]>("list_workspaces"),
+  createWorkspace: (name: string, kind: Workspace["kind"], policy?: Policy) => invoke<Workspace>("create_workspace", { name, kind, policy }),
+  setWorkspacePolicy: (workspaceId: string, policy: Policy) => invoke<void>("set_workspace_policy", { workspaceId, policy }),
+  listSessions: (workspaceId?: string) => invoke<SessionRow[]>("list_sessions", { workspaceId }),
+  sessionDetail: (id: string) => invoke<SessionDetail>("session_detail", { id }),
+  search: (query: string) => invoke<SearchHit[]>("search", { query }),
+  renameSession: (id: string, title: string) => invoke<void>("rename_session", { id, title }),
+  setTags: (id: string, tags: string[]) => invoke<void>("set_tags", { id, tags }),
+  renameSpeaker: (id: string, label: number, name: string) => invoke<void>("rename_speaker", { id, label, name }),
+  listTemplates: () => invoke<[string, string][]>("list_templates"),
+  setTemplate: (id: string, template: string) => invoke<void>("set_template", { id, template }),
+  rerun: (id: string, from: string) => invoke<void>("rerun", { id, from }),
+  deleteSession: (id: string) => invoke<void>("delete_session", { id }),
+  exportSession: (id: string, format: ExportFormat, path: string) => invoke<void>("export_session", { req: { id, format, path } }),
+  sessionAudio: (id: string) => invoke<ArrayBuffer>("session_audio", { id }),
+  listDevices: () => invoke<Device[]>("list_devices"),
+  startRecording: (req: { workspace_id: string; title: string; use_mic: boolean; mic_device: string | null; system_device: string | null; live_captions: boolean }) =>
+    invoke<string>("start_recording", { req }),
+  pauseRecording: () => invoke<void>("pause_recording"),
+  resumeRecording: () => invoke<void>("resume_recording"),
+  mark: (label: string) => invoke<number>("mark", { label }),
+  stopRecording: () => invoke<string>("stop_recording"),
+  importFiles: (workspaceId: string, paths: string[]) => invoke<string[]>("import_files", { workspaceId, paths }),
+  modelsCatalog: () => invoke<CatalogEntry[]>("models_catalog"),
+  installModel: (id: string) => invoke<void>("install_model", { id }),
+  cancelInstall: (id: string) => invoke<void>("cancel_install", { id }),
+  removeModel: (id: string) => invoke<void>("remove_model", { id }),
+  getSettings: (keys: string[]) => invoke<Record<string, string | null>>("get_settings", { keys }),
+  setSetting: (key: string, value: string) => invoke<void>("set_setting", { key, value }),
+  auditLog: () => invoke<{ records: AuditRecord[]; chain_ok: boolean; first_bad: number | null }>("audit_log"),
+  backupNow: () => invoke<string>("backup_now"),
+};
+
+export function on<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {
+  return listen<T>(event, (e) => cb(e.payload));
+}
+
+export function errText(e: unknown): string {
+  if (e && typeof e === "object" && "action" in e) {
+    const u = e as UiError;
+    return `${u.action} (${u.code})`;
+  }
+  return String(e);
+}
+
+export function clock(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${String(m).padStart(2, "0")}:${ss}`;
+}
+
+export function bytes(n: number): string {
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)} GB`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(0)} MB`;
+  return `${(n / 1e3).toFixed(0)} KB`;
+}
+
+export const STATE_LABEL: Record<SessionState, string> = {
+  idle: "Not started",
+  recording: "Recording",
+  paused: "Paused",
+  finalizing: "Processing",
+  ready: "Ready",
+  needs_attention: "Needs attention",
+  recovering: "Recovering",
+};
+
+export function speakerName(d: SessionDetail, label: number | null): string {
+  if (label === null) return "Speaker";
+  const named = d.speakers.find(([l]) => l === label);
+  if (named) return named[1];
+  if (d.session.source === "both" && label === 0) return "You";
+  return `Speaker ${label + 1}`;
+}

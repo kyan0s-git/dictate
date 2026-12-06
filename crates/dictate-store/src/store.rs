@@ -709,7 +709,7 @@ impl Store {
         let mut st = self
             .conn
             .prepare(
-                "SELECT seg.session_id, s.title, seg.seg_id, seg.start_ms, snippet(segment_fts, 0, '[', ']', '…', 12)
+                "SELECT seg.session_id, s.title, seg.seg_id, seg.start_ms, snippet(segment_fts, 0, char(2), char(3), '…', 12)
                  FROM segment_fts JOIN segment seg ON seg.rowid = segment_fts.rowid
                  JOIN session s ON s.id = seg.session_id
                  WHERE segment_fts MATCH ?1 ORDER BY rank LIMIT ?2",
@@ -999,7 +999,7 @@ mod tests {
         let hits = s.search("synthes", 10)?;
         assert_eq!(hits.len(), 1, "only latest version is indexed");
         assert_eq!(hits[0].seg_id, 0);
-        assert!(hits[0].snippet.contains('['));
+        assert!(hits[0].snippet.contains('\u{2}'));
         assert!(s.search("zz", 10)?.is_empty());
         Ok(())
     }

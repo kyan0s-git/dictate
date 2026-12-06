@@ -206,7 +206,7 @@ impl SpoolWriter {
     /// Append interleaved samples. Full chunks are sealed and synced.
     pub fn write(&mut self, interleaved: &[i16]) -> Result<()> {
         let ch = usize::from(self.header.channels);
-        if interleaved.len() % ch != 0 {
+        if !interleaved.len().is_multiple_of(ch) {
             return Err(DictateError::Internal("partial frame".into()));
         }
         self.buffer.extend_from_slice(interleaved);

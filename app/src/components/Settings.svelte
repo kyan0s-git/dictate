@@ -1,0 +1,295 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { check, type Update } from "@tauri-apps/plugin-updater";
+  import { relaunch } from "@tauri-apps/plugin-process";
+  import { app } from "../lib/app.svelte";
+  import { api, bytes, errText, on, type AuditRecord, type CatalogEntry, type Policy, type Tier } from "../lib/api";
+
+  let { tab = "models" }: { tab?: string } = $props();
+  let current = $state("models");
+  $effect(() => {
+    current = tab;
+  });
+
+  const TABS = [
+    ["models", "Models"],
+    ["general", "General"],
+    ["privacy", "Privacy & retention"],
+    ["vocab", "Vocabulary"],
+    ["storage", "Storage"],
+    ["updates", "Updates"],
+    ["audit", "Audit log"],
+  ] as const;
+
+  // models
+  let catalog = $state<CatalogEntry[]>([]);
+  let dl = $state<Record<string, number>>({});
+  // general
+  let tier = $state<string>("");
+  let language = $state("en");
+  let liveCaptions = $state(true);
+  let demo = $state(false);
+  // privacy
+  let policy = $state<Policy | null>(null);
+  // vocab
+  let vocab = $state("");
+  // storage
+  let opusQuality = $state("standard");
+  let keepLossless = $state(false);
+  // updates
+  let update = $state<Update | null>(null);
+  let updateMsg = $state("");
+  let updating = $state(false);
+  // audit
+  let audit = $state<{ records: AuditRecord[]; chain_ok: boolean; first_bad: number | null } | null>(null);
+
+  async function loadAll() {
+    catalog = await api.modelsCatalog();
+    const s = await api.getSettings(["tier", "language", "live_captions", "demo_mode", "opus_quality", "keep_lossless", `vocab:${app.workspaceId}`]);
+    tier = s.tier ?? "";
+    language = s.language ?? "en";
+    liveCaptions = s.live_captions !== "false";
+    demo = s.demo_mode === "true";
+    opusQuality = s.opus_quality ?? "standard";
+    keepLossless = s.keep_lossless === "true";
+    vocab = s[`vocab:${app.workspaceId}`] ?? "";
+    policy = app.workspace ? { ...app.workspace.policy } : null;
+  }
+
+  onMount(() => {
+    void loadAll();
+    const un1 = on<{ id: string; done: number; total: number }>("models://progress", (p) => (dl = { ...dl, [p.id]: p.total ? p.done / p.total : 0 }));
+    const un2 = on<{ id: string; ok: boolean }>("models://done", async () => (catalog = await api.modelsCatalog()));
+    return () => {
+      void un1.then((f) => f());
+      void un2.then((f) => f());
+    };
+  });
+
+  async function install(id: string) {
+    try {
+      catalog = catalog.map((m) => (m.id === id ? { ...m, installing: true } : m));
+      await api.installModel(id);
+      app.notify(`Installed ${id}. New recordings will use it.`);
+    } catch (e) {
+      app.notify(errText(e), "error");
+    }
+    catalog = await api.modelsCatalog();
+  }
+
+  async function remove(id: string) {
+    await api.removeModel(id);
+    catalog = await api.modelsCatalog();
+  }
+
+  async function set(key: string, value: string) {
+    try {
+      await api.setSetting(key, value);
+      app.notify("Saved.");
+    } catch (e) {
+      app.notify(errText(e), "error");
+    }
+  }
+
+  async function saveTier() {
+    await api.setTier(tier ? (tier as Tier) : null);
+    await app.refreshStatus();
+    catalog = await api.modelsCatalog();
+    app.notify("Saved. Restart Dictate to apply to background processing.");
+  }
+
+  async function savePolicy() {
+    if (!policy || !app.workspaceId) return;
+    try {
+      await api.setWorkspacePolicy(app.workspaceId, $state.snapshot(policy));
+      await app.refresh();
+      app.notify("Policy saved.");
+    } catch (e) {
+      app.notify(errText(e), "error");
+    }
+  }
+
+  function numOrNull(v: string): number | null {
+    const n = parseInt(v, 10);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+
+  async function checkUpdates() {
+    updateMsg = "Checking…";
+    try {
+      update = await check();
+      updateMsg = update ? `Version ${update.version} is available.` : "You have the latest version.";
+    } catch (e) {
+      updateMsg = `Could not check for updates: ${errText(e)}`;
+    }
+  }
+
+  async function installUpdate() {
+    if (!update) return;
+    if (app.recorder) {
+      app.notify("Stop the recording before updating.", "error");
+      return;
+    }
+    updating = true;
+    try {
+      let got = 0;
+      let total = 0;
+      await update.downloadAndInstall((ev) => {
+        if (ev.event === "Started") total = ev.data.contentLength ?? 0;
+        if (ev.event === "Progress") {
+          got += ev.data.chunkLength;
+          updateMsg = total ? `Downloading… ${Math.round((got / total) * 100)}%` : "Downloading…";
+        }
+      });
+      updateMsg = "Installed. Restarting…";
+      await relaunch();
+    } catch (e) {
+      updateMsg = `Update failed; you can keep using this version. ${errText(e)}`;
+    } finally {
+      updating = false;
+    }
+  }
+
+  async function backup() {
+    try {
+      const p = await api.backupNow();
+      app.notify(`Encrypted backup saved to ${p}`);
+    } catch (e) {
+      app.notify(errText(e), "error");
+    }
+  }
+</script>
+
+<h1>Settings</h1>
+<div class="layout">
+  <div class="tabs" role="tablist" aria-orientation="vertical">
+    {#each TABS as [k, label] (k)}
+      <button role="tab" class="ghost" aria-selected={current === k} class:sel={current === k} onclick={() => (current = k)}>{label}</button>
+    {/each}
+  </div>
+
+  <section class="panel stack" role="tabpanel">
+    {#if current === "models"}
+      <h2>Models</h2>
+      <p class="muted small">Models run on this computer. Recommended models for tier {app.status?.tier} are marked. Every download is verified against a pinned SHA-256 hash.</p>
+      <table>
+        <thead><tr><th>Model</th><th>Role</th><th>License</th><th>Size</th><th></th></tr></thead>
+        <tbody>
+          {#each catalog as m (m.id)}
+            <tr>
+              <td>{m.id} {#if m.recommended}<span class="chip ok">recommended</span>{/if}<div class="small muted">{m.languages.length > 3 ? `${m.languages.length} languages` : m.languages.join(", ") || "any language"}</div></td>
+              <td>{m.role.replace("_", " ")}</td>
+              <td>{m.license}</td>
+              <td>{bytes(m.size)}</td>
+              <td>
+                {#if m.installed}
+                  <button class="ghost danger" onclick={() => remove(m.id)}>Remove</button>
+                {:else if m.installing}
+                  <div class="bar" style="width: 120px"><div style="width: {Math.round((dl[m.id] ?? 0) * 100)}%"></div></div>
+                  <button class="ghost small" onclick={() => api.cancelInstall(m.id)}>Cancel</button>
+                {:else}
+                  <button onclick={() => install(m.id)}>Install</button>
+                {/if}
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      <p class="muted small">Parakeet is licensed CC-BY-4.0 (attribution in About). Qwen3 and Moonshine are Apache-2.0 / MIT.</p>
+    {:else if current === "general"}
+      <h2>General</h2>
+      <label>Performance tier
+        <select bind:value={tier} onchange={saveTier}>
+          <option value="">Automatic ({app.status?.tier})</option>
+          <option value="A">A — 4 cores, 8 GB (small, fast models)</option>
+          <option value="B">B — 8 cores, 16 GB</option>
+          <option value="C">C — GPU or 32 GB+ (largest models)</option>
+        </select>
+      </label>
+      <label>Spoken language
+        <select bind:value={language} onchange={() => set("language", language)}>
+          <option value="en">English</option>
+          <option value="de">German</option>
+          <option value="es">Spanish</option>
+          <option value="fr">French</option>
+          <option value="it">Italian</option>
+          <option value="nl">Dutch</option>
+          <option value="pt">Portuguese</option>
+          <option value="pl">Polish</option>
+        </select>
+      </label>
+      <label class="inline"><input type="checkbox" bind:checked={liveCaptions} onchange={() => set("live_captions", String(liveCaptions))} /> Live captions while recording</label>
+      <label class="inline"><input type="checkbox" bind:checked={demo} onchange={() => set("demo_mode", String(demo))} /> Demo mode (placeholder recognizer when no models are installed)</label>
+    {:else if current === "privacy"}
+      <h2>Privacy & retention — {app.workspace?.name}</h2>
+      {#if policy}
+        <label>Delete audio after (days; empty = keep)
+          <input type="number" min="1" value={policy.audio_retention_days ?? ""} oninput={(e) => policy && (policy.audio_retention_days = numOrNull((e.target as HTMLInputElement).value))} />
+        </label>
+        <label>Delete whole recordings after (days; empty = keep)
+          <input type="number" min="1" value={policy.session_retention_days ?? ""} oninput={(e) => policy && (policy.session_retention_days = numOrNull((e.target as HTMLInputElement).value))} />
+        </label>
+        <label>Redact emails, phone numbers and ID numbers
+          <select bind:value={policy.redaction}>
+            <option value="off">Off</option>
+            <option value="exports_and_cloud">In exports</option>
+            <option value="everywhere">Everywhere</option>
+          </select>
+        </label>
+        <p class="muted small">Cloud processing is not available in this version; everything stays on this computer.</p>
+        <div><button class="primary" onclick={savePolicy}>Save policy</button></div>
+      {/if}
+    {:else if current === "vocab"}
+      <h2>Vocabulary — {app.workspace?.name}</h2>
+      <p class="muted small">Names, jargon and acronyms, one per line. Used to correct low-confidence words in this workspace.</p>
+      <textarea rows="12" bind:value={vocab}></textarea>
+      <div><button class="primary" onclick={() => set(`vocab:${app.workspaceId}`, vocab)}>Save</button></div>
+    {:else if current === "storage"}
+      <h2>Storage</h2>
+      <label>Audio quality after processing
+        <select bind:value={opusQuality} onchange={() => set("opus_quality", opusQuality)}>
+          <option value="compact">Compact (16 kbps, ~7 MB/hour)</option>
+          <option value="standard">Standard (24 kbps, ~11 MB/hour)</option>
+          <option value="high">High (32 kbps, ~14 MB/hour)</option>
+        </select>
+      </label>
+      <label class="inline"><input type="checkbox" bind:checked={keepLossless} onchange={() => set("keep_lossless", String(keepLossless))} /> Also keep the lossless original (~115 MB/hour)</label>
+      <div><button onclick={backup}>Back up library now</button></div>
+      <p class="muted small">Backups are encrypted with the same key as your library.</p>
+    {:else if current === "updates"}
+      <h2>Updates</h2>
+      <p>Version {app.status?.version}. Updates are signed; an update that fails verification is never installed.</p>
+      <div class="row">
+        <button onclick={checkUpdates} disabled={updating}>Check for updates</button>
+        {#if update}<button class="primary" onclick={installUpdate} disabled={updating}>Install and restart</button>{/if}
+      </div>
+      {#if updateMsg}<p aria-live="polite">{updateMsg}</p>{/if}
+      {#if update?.body}<pre class="notes">{update.body}</pre>{/if}
+    {:else if current === "audit"}
+      <h2>Audit log</h2>
+      {#if !audit}
+        <button onclick={async () => (audit = await api.auditLog())}>Load</button>
+      {:else}
+        <p class:bad={!audit.chain_ok}>{audit.chain_ok ? "Integrity check passed: the log has not been altered." : `Integrity check FAILED at entry ${audit.first_bad}.`}</p>
+        <table>
+          <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Object</th></tr></thead>
+          <tbody>
+            {#each audit.records.slice().reverse().slice(0, 300) as r (r.hash)}
+              <tr><td class="small">{r.at}</td><td>{r.actor}</td><td>{r.action}</td><td class="small muted">{r.object}</td></tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
+    {/if}
+  </section>
+</div>
+
+<style>
+  .layout { display: grid; grid-template-columns: 200px 1fr; gap: 16px; align-items: start; }
+  .tabs { display: flex; flex-direction: column; gap: 2px; }
+  .tabs button { text-align: left; }
+  .tabs .sel { background: var(--chip); font-weight: 600; }
+  textarea { width: 100%; font-family: ui-monospace, monospace; }
+  .notes { white-space: pre-wrap; background: var(--chip); padding: 8px; border-radius: 8px; }
+  .bad { color: var(--danger); font-weight: 600; }
+</style>

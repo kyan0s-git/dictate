@@ -72,8 +72,7 @@ impl Segment {
 }
 
 fn starts_with_closing_punct(s: &str) -> bool {
-    s.starts_with(|c: char| matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | ')' | '%'))
-        || s.starts_with('\'')
+    s.starts_with(['.', ',', '!', '?', ';', ':', ')', '%']) || s.starts_with('\'')
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

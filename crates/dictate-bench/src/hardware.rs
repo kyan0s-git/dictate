@@ -46,7 +46,10 @@ pub fn encoder_rtf() -> f32 {
     }
     std::hint::black_box(&c);
     let secs = t.elapsed().as_secs_f32();
-    // Calibrated so a 2020-era 4-core laptop scores ≈ 0.1.
+    // NOT calibrated: a naive f32 matmul timing scaled by 4 as a cheap proxy
+    // for encoder speed. On a 2026 cloud VM it measured ≈ 0.005. The tier
+    // thresholds in `Tier` are placeholders until this is calibrated against
+    // real encoder RTF on reference machines (docs/BENCHMARKS.md).
     secs / iters as f32 * 4.0
 }
 

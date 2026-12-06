@@ -37,7 +37,7 @@ pub fn assign_speakers(words: &mut [Word], turns: &[SpeakerTurn]) {
                 continue;
             }
             let cand = (cover, has_mid, t.speaker);
-            if best.map_or(true, |b| (cand.0, cand.1) > (b.0, b.1)) {
+            if best.is_none_or(|b| (cand.0, cand.1) > (b.0, b.1)) {
                 best = Some(cand);
             }
         }

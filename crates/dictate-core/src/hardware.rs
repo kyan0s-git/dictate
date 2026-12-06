@@ -25,7 +25,7 @@ pub struct HardwareProfile {
 
 impl HardwareProfile {
     pub fn tier(&self) -> Tier {
-        let fast = self.benchmark_rtf.map_or(true, |r| r < 0.08);
+        let fast = self.benchmark_rtf.is_none_or(|r| r < 0.08);
         if self.has_gpu || (self.total_ram_mb >= 32_000 && self.logical_cores >= 12 && fast) {
             Tier::C
         } else if self.logical_cores >= 6 && self.total_ram_mb >= 15_000 && fast {

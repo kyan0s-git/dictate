@@ -130,9 +130,11 @@ pub struct SherpaEmbedder {
 
 impl SherpaEmbedder {
     pub fn new(model: &Path, threads: i32) -> Result<Self> {
-        let mut cfg = sherpa_onnx::SpeakerEmbeddingExtractorConfig::default();
-        cfg.model = Some(path_str(model)?);
-        cfg.num_threads = threads;
+        let cfg = sherpa_onnx::SpeakerEmbeddingExtractorConfig {
+            model: Some(path_str(model)?),
+            num_threads: threads,
+            ..Default::default()
+        };
         let inner = sherpa_onnx::SpeakerEmbeddingExtractor::create(&cfg)
             .ok_or_else(|| DictateError::Model("failed to load speaker embedding model".into()))?;
         let dim = inner.dim().max(0) as usize;

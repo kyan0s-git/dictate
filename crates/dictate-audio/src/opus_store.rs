@@ -182,7 +182,8 @@ mod tests {
         (0..n)
             .map(|i| {
                 let t = i as f32 / 16_000.0;
-                ((t * 220.0 * 6.283).sin() * 5000.0 + (t * 660.0 * 6.283).sin() * 2000.0) as i16
+                ((t * 220.0 * std::f32::consts::TAU).sin() * 5000.0
+                    + (t * 660.0 * std::f32::consts::TAU).sin() * 2000.0) as i16
             })
             .collect()
     }

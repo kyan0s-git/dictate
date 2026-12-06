@@ -8,3 +8,5 @@ node_modules/
 /models/*/
 !/models/manifest/
 .DS_Store
+app/src-tauri/binaries/
+app/src-tauri/gen/

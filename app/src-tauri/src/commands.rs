@@ -1,0 +1,764 @@
+//! Tauri commands. Each is a thin wrapper over `dictate-service`; blocking
+//! work runs on the blocking thread pool so the UI never stalls.
+
+use crate::state::{lock, ActiveRecording, AppState, Cmd, UiError};
+use dictate_core::{DictateError, Result, SessionId, Tier, TranscriptKind};
+use dictate_service::export::{self, ExportInput, Format};
+use dictate_service::installer::{self, HttpFetch};
+use dictate_service::live::LiveCaptions;
+use dictate_service::masterkey::{self, KeySource, Unlock};
+use dictate_service::queue::FinalizeQueue;
+use dictate_service::{import, Service, SessionDetail};
+use dictate_store::{Policy, Redaction, SearchHit, SessionRow, WorkspaceRow};
+use dictate_worker::models::{defaults_for, ModelEntry};
+use dictate_worker::paths::AppPaths;
+use dictate_worker::supervisor::WorkerConfig;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+fn parse_id(s: &str) -> Result<SessionId> {
+    s.parse()
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Cmd<T> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| UiError::from(DictateError::Internal(e.to_string())))?
+        .map_err(UiError::from)
+}
+
+// ---- status & unlock --------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct AppStatus {
+    version: &'static str,
+    locked: bool,
+    needs_passphrase: bool,
+    first_run: bool,
+    key_source: Option<KeySource>,
+    tier: Option<Tier>,
+    demo_mode: bool,
+    recording: Option<String>,
+    queue_len: usize,
+}
+
+/// Called by the UI on start. Opens the library with the OS keychain when
+/// possible; otherwise the UI asks for a passphrase and calls `unlock`.
+#[tauri::command]
+pub async fn app_status(app: AppHandle, state: State<'_, AppState>) -> Cmd<AppStatus> {
+    let mut needs_passphrase = false;
+    let mut first_run = false;
+    if state.svc().is_err() {
+        #[cfg(feature = "os-keyring")]
+        let ks = dictate_crypto::keystore::OsKeyStore::new("dev.dictate.app");
+        #[cfg(feature = "os-keyring")]
+        let ks_ref: Option<&dyn dictate_crypto::KeyStore> = Some(&ks);
+        #[cfg(not(feature = "os-keyring"))]
+        let ks_ref: Option<&dyn dictate_crypto::KeyStore> = None;
+        first_run = !state.data_dir.join("dictate.db").exists();
+        match masterkey::open(&state.data_dir, ks_ref)? {
+            Unlock::Ready(key, src) => open_library(&app, &state, key, src)?,
+            Unlock::NeedsPassphrase { first_run: f } => {
+                needs_passphrase = true;
+                first_run = f;
+            }
+        }
+    }
+    let locked = state.svc().is_err();
+    Ok(AppStatus {
+        version: env!("CARGO_PKG_VERSION"),
+        locked,
+        needs_passphrase,
+        first_run,
+        key_source: *lock(&state.key_source)?,
+        tier: if locked { None } else { state.tier().ok() },
+        demo_mode: state.demo_mode(),
+        recording: recording_id(&state),
+        queue_len: lock(&state.queue)?.as_ref().map_or(0, FinalizeQueue::len),
+    })
+}
+
+#[cfg(feature = "capture")]
+fn recording_id(state: &AppState) -> Option<String> {
+    state
+        .recording
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|r| r.handle.id.to_string()))
+}
+#[cfg(not(feature = "capture"))]
+fn recording_id(_: &AppState) -> Option<String> {
+    None
+}
+
+#[tauri::command]
+pub async fn unlock(app: AppHandle, state: State<'_, AppState>, passphrase: String) -> Cmd<()> {
+    let dir = state.data_dir.clone();
+    let key = blocking(move || masterkey::unlock_with_passphrase(&dir, &passphrase)).await?;
+    open_library(&app, &state, key, KeySource::Passphrase)?;
+    Ok(())
+}
+
+fn open_library(
+    app: &AppHandle,
+    state: &AppState,
+    key: dictate_crypto::Key,
+    src: KeySource,
+) -> Result<()> {
+    let svc = Arc::new(Service::open(AppPaths::new(&state.data_dir), key.clone())?);
+    let report = svc.on_launch()?;
+    *state
+        .svc
+        .write()
+        .map_err(|_| DictateError::Internal("state lock poisoned".into()))? = Some(svc.clone());
+    *lock(&state.key_source)? = Some(src);
+
+    let profile = state.profile()?;
+    let cfg = WorkerConfig {
+        exe: AppState::worker_exe()?,
+        data_dir: state.data_dir.clone(),
+        master_key_hex: hex::encode(key.as_bytes()),
+        tier: state.tier()?,
+        threads: profile.worker_threads(false),
+        demo_mode: state.demo_mode(),
+    };
+    let h = app.clone();
+    let queue = FinalizeQueue::spawn(cfg, move |ev| {
+        let _ = h.emit("queue://event", &ev);
+    });
+    for id in &report.to_finalize {
+        queue.enqueue(*id);
+    }
+    *lock(&state.queue)? = Some(queue);
+    let _ = app.emit("launch://report", &report);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_tier(state: State<'_, AppState>, tier: Option<Tier>) -> Cmd<()> {
+    let svc = state.svc()?;
+    let v = match tier {
+        Some(Tier::A) => "A",
+        Some(Tier::B) => "B",
+        Some(Tier::C) => "C",
+        None => "",
+    };
+    svc.store()?.set_setting("tier", v)?;
+    Ok(())
+}
+
+// ---- workspaces -------------------------------------------------------------
+
+#[tauri::command]
+pub fn list_workspaces(state: State<'_, AppState>) -> Cmd<Vec<WorkspaceRow>> {
+    Ok(state.svc()?.store()?.workspaces()?)
+}
+
+#[tauri::command]
+pub fn create_workspace(
+    state: State<'_, AppState>,
+    name: String,
+    kind: String,
+    policy: Option<Policy>,
+) -> Cmd<WorkspaceRow> {
+    Ok(state
+        .svc()?
+        .store()?
+        .create_workspace(&name, &kind, &policy.unwrap_or_default())?)
+}
+
+#[tauri::command]
+pub fn set_workspace_policy(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    policy: Policy,
+) -> Cmd<()> {
+    let svc = state.svc()?;
+    let st = svc.store()?;
+    st.set_workspace_policy(&workspace_id, &policy)?;
+    st.audit("user", "workspace.policy", &workspace_id)?;
+    Ok(())
+}
+
+// ---- sessions ---------------------------------------------------------------
+
+#[tauri::command]
+pub fn list_sessions(
+    state: State<'_, AppState>,
+    workspace_id: Option<String>,
+) -> Cmd<Vec<SessionRow>> {
+    Ok(state
+        .svc()?
+        .store()?
+        .list_sessions(workspace_id.as_deref())?)
+}
+
+#[tauri::command]
+pub async fn session_detail(state: State<'_, AppState>, id: String) -> Cmd<SessionDetail> {
+    let svc = state.svc()?;
+    blocking(move || svc.detail(parse_id(&id)?)).await
+}
+
+#[tauri::command]
+pub fn search(state: State<'_, AppState>, query: String) -> Cmd<Vec<SearchHit>> {
+    Ok(state.svc()?.store()?.search(&query, 50)?)
+}
+
+#[tauri::command]
+pub fn rename_session(state: State<'_, AppState>, id: String, title: String) -> Cmd<()> {
+    Ok(state
+        .svc()?
+        .store()?
+        .update_session_meta(parse_id(&id)?, Some(title.trim()), None, None)?)
+}
+
+#[tauri::command]
+pub fn set_tags(state: State<'_, AppState>, id: String, tags: Vec<String>) -> Cmd<()> {
+    Ok(state.svc()?.store()?.set_tags(parse_id(&id)?, &tags)?)
+}
+
+#[tauri::command]
+pub fn rename_speaker(state: State<'_, AppState>, id: String, label: u32, name: String) -> Cmd<()> {
+    Ok(state
+        .svc()?
+        .store()?
+        .rename_speaker(parse_id(&id)?, label, name.trim())?)
+}
+
+#[tauri::command]
+pub fn list_templates() -> Vec<(String, String)> {
+    dictate_llm::Template::builtin_ids()
+        .iter()
+        .filter_map(|id| dictate_llm::Template::builtin(id).map(|t| (t.id, t.name)))
+        .collect()
+}
+
+/// Choose the notes template; regenerates notes if the session is ready.
+#[tauri::command]
+pub fn set_template(state: State<'_, AppState>, id: String, template: String) -> Cmd<()> {
+    if dictate_llm::Template::builtin(&template).is_none() {
+        return Err(DictateError::NotFound("template".into()).into());
+    }
+    let sid = parse_id(&id)?;
+    state
+        .svc()?
+        .store()?
+        .set_setting(&format!("template:{sid}"), &template)?;
+    rerun(state, id, "notes".into())
+}
+
+/// Re-run finalisation from a stage (e.g. after renaming speakers, changing
+/// vocabulary or template, or installing a better model).
+#[tauri::command]
+pub fn rerun(state: State<'_, AppState>, id: String, from: String) -> Cmd<()> {
+    let sid = parse_id(&id)?;
+    if !dictate_worker::pipeline::STAGES.contains(&from.as_str()) {
+        return Err(DictateError::NotFound("stage".into()).into());
+    }
+    let svc = state.svc()?;
+    {
+        let st = svc.store()?;
+        let s = st.session(sid)?;
+        if !matches!(
+            s.state,
+            dictate_core::SessionState::Ready | dictate_core::SessionState::NeedsAttention
+        ) {
+            return Err(
+                DictateError::Policy("this session is still being processed".into()).into(),
+            );
+        }
+        dictate_worker::pipeline::reset_stages(&st, sid, &from)?;
+    }
+    if let Some(q) = lock(&state.queue)?.as_ref() {
+        q.enqueue(sid);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_session(state: State<'_, AppState>, id: String) -> Cmd<()> {
+    let sid = parse_id(&id)?;
+    if recording_id(&state).as_deref() == Some(id.as_str()) {
+        return Err(DictateError::Policy("stop the recording first".into()).into());
+    }
+    Ok(state.svc()?.delete_session(sid)?)
+}
+
+#[derive(Deserialize)]
+pub struct ExportReq {
+    id: String,
+    format: Format,
+    path: PathBuf,
+}
+
+#[tauri::command]
+pub async fn export_session(state: State<'_, AppState>, req: ExportReq) -> Cmd<()> {
+    let svc = state.svc()?;
+    blocking(move || {
+        let sid = parse_id(&req.id)?;
+        let det = svc.detail(sid)?;
+        let doc = det
+            .transcript
+            .ok_or_else(|| DictateError::NotFound("transcript".into()))?;
+        let policy = svc.store()?.workspace_policy(&det.session.workspace_id)?;
+        let note: Option<dictate_llm::NoteDoc> = det
+            .note
+            .as_ref()
+            .and_then(|n| serde_json::from_value(n.body.clone()).ok());
+        let names: HashMap<u32, String> = det.speakers.into_iter().collect();
+        let channel_aware = det.session.source == dictate_core::SessionSource::Both;
+        let input = ExportInput {
+            title: &det.session.title,
+            doc: &doc,
+            note: note.as_ref(),
+            speaker_names: &names,
+            channel_aware,
+            redact: policy.redaction != Redaction::Off,
+        };
+        let body = export::export(req.format, &input);
+        let mut path = req.path;
+        if path.extension().is_none() {
+            path.set_extension(req.format.extension());
+        }
+        std::fs::write(&path, body)?;
+        svc.store()?.audit(
+            "user",
+            "session.export",
+            &format!("{sid} {}", req.format.extension()),
+        )?;
+        Ok(())
+    })
+    .await
+}
+
+/// Decrypted audio as an in-memory WAV for the player.
+#[tauri::command]
+pub async fn session_audio(state: State<'_, AppState>, id: String) -> Cmd<tauri::ipc::Response> {
+    let svc = state.svc()?;
+    let wav = blocking(move || svc.playback_wav(parse_id(&id)?)).await?;
+    Ok(tauri::ipc::Response::new(wav))
+}
+
+// ---- recording --------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct Device {
+    name: String,
+    is_default: bool,
+    is_loopback: bool,
+}
+
+#[tauri::command]
+pub fn list_devices() -> Cmd<Vec<Device>> {
+    #[cfg(feature = "capture")]
+    {
+        Ok(dictate_service::capture_loop::list_devices()?
+            .into_iter()
+            .map(|d| Device {
+                name: d.name,
+                is_default: d.is_default,
+                is_loopback: d.is_loopback,
+            })
+            .collect())
+    }
+    #[cfg(not(feature = "capture"))]
+    {
+        Ok(Vec::new())
+    }
+}
+
+#[derive(Deserialize)]
+pub struct StartReq {
+    workspace_id: String,
+    title: String,
+    /// Use the microphone (`mic_device` None = default device).
+    use_mic: bool,
+    mic_device: Option<String>,
+    /// System-audio device (loopback / monitor), if any.
+    system_device: Option<String>,
+    live_captions: bool,
+}
+
+#[cfg(feature = "capture")]
+#[tauri::command]
+pub fn start_recording(app: AppHandle, state: State<'_, AppState>, req: StartReq) -> Cmd<String> {
+    use dictate_service::capture_loop::{self, Sources};
+
+    let svc = state.svc()?;
+    let mut rec = lock(&state.recording)?;
+    if rec.is_some() {
+        return Err(DictateError::Policy("a recording is already in progress".into()).into());
+    }
+    let (live, live_model) = if req.live_captions {
+        let paths = svc.paths.clone();
+        let tier = state.tier()?;
+        let threads = state.profile()?.live_threads();
+        let demo = state.demo_mode();
+        let language = svc.store()?.setting("language")?;
+        let h = app.clone();
+        let model = dictate_worker::engines::installed(&paths)
+            .into_iter()
+            .find(|m| m.entry.role == dictate_worker::models::Role::LiveAsr)
+            .map_or_else(|| "live".to_string(), |m| m.entry.id);
+        let lc = LiveCaptions::spawn(
+            move || dictate_worker::engines::load_live_asr(&paths, tier, threads, demo),
+            dictate_asr::DecodeOptions {
+                language,
+                hotwords: Vec::new(),
+            },
+            move |c| {
+                let _ = h.emit("captions://caption", caption_json(&c));
+            },
+        );
+        (Some(lc), model)
+    } else {
+        (None, String::new())
+    };
+    let sources = Sources {
+        mic: req.use_mic.then_some(req.mic_device),
+        system: req.system_device,
+    };
+    let h = app.clone();
+    let h2 = app.clone();
+    let handle = capture_loop::start(
+        svc,
+        req.workspace_id,
+        if req.title.trim().is_empty() {
+            "Untitled recording".into()
+        } else {
+            req.title
+        },
+        sources,
+        live.as_ref().and_then(LiveCaptions::sender),
+        move |s| {
+            let _ = h.emit("recorder://status", s);
+        },
+        move |res| {
+            // Stopped by itself (disk full / write failure): finish up.
+            let state = h2.state::<AppState>();
+            let id = res.as_ref().ok().copied();
+            if let Ok(mut g) = state.recording.lock() {
+                if let Some(r) = g.take() {
+                    finish_recording(&state, r.live, &r.live_model, id);
+                }
+            }
+            let payload = match res {
+                Ok(i) => serde_json::json!({ "id": i.to_string() }),
+                Err(e) => serde_json::json!({ "error": UiError::from(e) }),
+            };
+            let _ = h2.emit("recorder://ended", payload);
+        },
+    )?;
+    let id = handle.id.to_string();
+    *rec = Some(ActiveRecording {
+        handle,
+        live,
+        live_model,
+    });
+    Ok(id)
+}
+
+#[cfg(not(feature = "capture"))]
+#[tauri::command]
+pub fn start_recording(_req: StartReq) -> Cmd<String> {
+    Err(DictateError::Device("this build has no audio capture".into()).into())
+}
+
+fn caption_json(c: &dictate_asr::live::Caption) -> serde_json::Value {
+    match c {
+        dictate_asr::live::Caption::Partial { start_ms, text } => {
+            serde_json::json!({ "kind": "partial", "start_ms": start_ms, "text": text })
+        }
+        dictate_asr::live::Caption::Final { words } => serde_json::json!({
+            "kind": "final",
+            "start_ms": words.first().map_or(0, |w| w.start_ms),
+            "text": words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
+        }),
+    }
+}
+
+/// Save the provisional live transcript (if any) and queue finalisation.
+#[cfg(feature = "capture")]
+fn finish_recording(
+    state: &AppState,
+    live: Option<LiveCaptions>,
+    live_model: &str,
+    id: Option<SessionId>,
+) {
+    let doc = live.map(|l| l.finish(live_model));
+    let Some(id) = id else { return };
+    if let (Some(doc), Ok(svc)) = (doc, state.svc()) {
+        if !doc.segments.is_empty() {
+            if let Ok(mut st) = svc.store() {
+                if let Err(e) = st.save_transcript(id, TranscriptKind::Live, &doc) {
+                    tracing::warn!(code = %e.code(), "could not save live transcript");
+                }
+            }
+        }
+    }
+    if let Ok(g) = state.queue.lock() {
+        if let Some(q) = g.as_ref() {
+            q.enqueue(id);
+        }
+    }
+}
+
+#[cfg(feature = "capture")]
+#[tauri::command]
+pub fn pause_recording(state: State<'_, AppState>) -> Cmd<()> {
+    if let Some(r) = lock(&state.recording)?.as_ref() {
+        r.handle.pause();
+    }
+    Ok(())
+}
+
+#[cfg(feature = "capture")]
+#[tauri::command]
+pub fn resume_recording(state: State<'_, AppState>) -> Cmd<()> {
+    if let Some(r) = lock(&state.recording)?.as_ref() {
+        r.handle.resume();
+    }
+    Ok(())
+}
+
+#[cfg(feature = "capture")]
+#[tauri::command]
+pub fn mark(state: State<'_, AppState>, label: String) -> Cmd<u64> {
+    let g = lock(&state.recording)?;
+    let r = g
+        .as_ref()
+        .ok_or_else(|| DictateError::NotFound("recording".into()))?;
+    Ok(r.handle.mark(&label)?)
+}
+
+#[cfg(feature = "capture")]
+#[tauri::command]
+pub async fn stop_recording(state: State<'_, AppState>) -> Cmd<String> {
+    let r = lock(&state.recording)?
+        .take()
+        .ok_or_else(|| DictateError::NotFound("recording".into()))?;
+    let ActiveRecording {
+        handle,
+        live,
+        live_model,
+    } = r;
+    let id = blocking(move || handle.stop()).await?;
+    finish_recording(&state, live, &live_model, Some(id));
+    Ok(id.to_string())
+}
+
+#[cfg(not(feature = "capture"))]
+#[tauri::command]
+pub fn pause_recording() -> Cmd<()> {
+    Ok(())
+}
+#[cfg(not(feature = "capture"))]
+#[tauri::command]
+pub fn resume_recording() -> Cmd<()> {
+    Ok(())
+}
+#[cfg(not(feature = "capture"))]
+#[tauri::command]
+pub fn mark(_label: String) -> Cmd<u64> {
+    Err(DictateError::NotFound("recording".into()).into())
+}
+#[cfg(not(feature = "capture"))]
+#[tauri::command]
+pub fn stop_recording() -> Cmd<String> {
+    Err(DictateError::NotFound("recording".into()).into())
+}
+
+// ---- import -----------------------------------------------------------------
+
+#[tauri::command]
+pub async fn import_files(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    workspace_id: String,
+    paths: Vec<PathBuf>,
+) -> Cmd<Vec<String>> {
+    let svc = state.svc()?;
+    let h = app.clone();
+    let ids = blocking(move || {
+        let mut ids = Vec::new();
+        for (i, p) in paths.iter().enumerate() {
+            let _ = h.emit("import://progress", serde_json::json!({ "index": i, "total": paths.len(), "file": p.file_name().map(|n| n.to_string_lossy().into_owned()) }));
+            match import::import_file(&svc, &workspace_id, p) {
+                Ok(id) => ids.push(id),
+                Err(e) => {
+                    let _ = h.emit("import://error", serde_json::json!({ "file": p.file_name().map(|n| n.to_string_lossy().into_owned()), "error": UiError::from(e) }));
+                }
+            }
+        }
+        Ok(ids)
+    })
+    .await?;
+    if let Some(q) = lock(&state.queue)?.as_ref() {
+        for id in &ids {
+            q.enqueue(*id);
+        }
+    }
+    Ok(ids.iter().map(ToString::to_string).collect())
+}
+
+// ---- models -----------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct CatalogEntry {
+    #[serde(flatten)]
+    entry: ModelEntry,
+    size: u64,
+    installed: bool,
+    recommended: bool,
+    installing: bool,
+}
+
+#[tauri::command]
+pub fn models_catalog(state: State<'_, AppState>) -> Cmd<Vec<CatalogEntry>> {
+    let svc = state.svc()?;
+    let manifest = installer::bundled_manifest()?;
+    let tier = state.tier()?;
+    let lang = svc
+        .store()?
+        .setting("language")?
+        .unwrap_or_else(|| "en".into());
+    let rec: Vec<String> = defaults_for(&manifest, tier, &lang)
+        .into_iter()
+        .map(|e| e.id.clone())
+        .collect();
+    let installed: Vec<String> = dictate_worker::engines::installed(&svc.paths)
+        .into_iter()
+        .map(|m| m.entry.id)
+        .collect();
+    let installing: Vec<String> = lock(&state.installs)?.keys().cloned().collect();
+    Ok(manifest
+        .models
+        .into_iter()
+        .map(|e| CatalogEntry {
+            size: e.total_size(),
+            installed: installed.contains(&e.id),
+            recommended: rec.contains(&e.id),
+            installing: installing.contains(&e.id),
+            entry: e,
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub async fn install_model(app: AppHandle, state: State<'_, AppState>, id: String) -> Cmd<()> {
+    let svc = state.svc()?;
+    let entry = installer::bundled_manifest()?
+        .models
+        .into_iter()
+        .find(|m| m.id == id)
+        .ok_or_else(|| DictateError::NotFound("model".into()))?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut g = lock(&state.installs)?;
+        if g.contains_key(&id) {
+            return Ok(());
+        }
+        g.insert(id.clone(), cancel.clone());
+    }
+    let h = app.clone();
+    let mid = id.clone();
+    let res = blocking(move || {
+        let fetch = HttpFetch::default();
+        installer::install(&svc.paths, &entry, &fetch, &cancel, &mut |p| {
+            let _ = h.emit(
+                "models://progress",
+                serde_json::json!({ "id": mid, "done": p.done_bytes, "total": p.total_bytes }),
+            );
+        })?;
+        svc.store()?.audit("user", "model.install", &entry.id)?;
+        Ok(())
+    })
+    .await;
+    lock(&state.installs)?.remove(&id);
+    let _ = app.emit(
+        "models://done",
+        serde_json::json!({ "id": id, "ok": res.is_ok() }),
+    );
+    res
+}
+
+#[tauri::command]
+pub fn cancel_install(state: State<'_, AppState>, id: String) -> Cmd<()> {
+    if let Some(c) = lock(&state.installs)?.get(&id) {
+        c.store(true, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn remove_model(state: State<'_, AppState>, id: String) -> Cmd<()> {
+    let svc = state.svc()?;
+    installer::uninstall(&svc.paths, &id)?;
+    svc.store()?.audit("user", "model.remove", &id)?;
+    Ok(())
+}
+
+// ---- settings, audit, backup ------------------------------------------------
+
+/// Settings the UI may read and write. Anything else is rejected.
+const SETTINGS: &[&str] = &[
+    "language",
+    "opus_quality",
+    "keep_lossless",
+    "demo_mode",
+    "tier",
+    "live_captions",
+    "theme",
+];
+
+fn setting_allowed(k: &str) -> bool {
+    SETTINGS.contains(&k) || k.starts_with("vocab:")
+}
+
+#[tauri::command]
+pub fn get_settings(
+    state: State<'_, AppState>,
+    keys: Vec<String>,
+) -> Cmd<HashMap<String, Option<String>>> {
+    let svc = state.svc()?;
+    let st = svc.store()?;
+    let mut out = HashMap::new();
+    for k in keys.into_iter().filter(|k| setting_allowed(k)) {
+        let v = st.setting(&k)?;
+        out.insert(k, v);
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Cmd<()> {
+    if !setting_allowed(&key) {
+        return Err(DictateError::Policy(format!("unknown setting {key}")).into());
+    }
+    let svc = state.svc()?;
+    let st = svc.store()?;
+    st.set_setting(&key, &value)?;
+    st.audit("user", "setting.change", &key)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn audit_log(state: State<'_, AppState>) -> Cmd<serde_json::Value> {
+    let svc = state.svc()?;
+    let st = svc.store()?;
+    let log = st.audit_log()?;
+    let first_bad = dictate_crypto::AuditChain::verify(&log);
+    Ok(
+        serde_json::json!({ "records": log, "chain_ok": first_bad.is_none(), "first_bad": first_bad }),
+    )
+}
+
+#[tauri::command]
+pub async fn backup_now(state: State<'_, AppState>) -> Cmd<String> {
+    let svc = state.svc()?;
+    blocking(move || Ok(svc.backup()?.to_string_lossy().into_owned())).await
+}

@@ -1,4 +1,46 @@
 [package]
 name = "dictate-app"
-version = "0.1.0"
-edition = "2021"
+description = "Dictate desktop app (Tauri shell)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "dictate_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "dictate"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+default = ["capture", "sherpa", "os-keyring"]
+capture = ["dictate-service/capture"]
+sherpa = ["dictate-service/sherpa"]
+os-keyring = ["dictate-service/os-keyring"]
+
+[dependencies]
+dictate-core.workspace = true
+dictate-crypto.workspace = true
+dictate-store.workspace = true
+dictate-llm.workspace = true
+dictate-worker.workspace = true
+dictate-service.workspace = true
+dictate-asr.workspace = true
+dictate-bench = { path = "../../crates/dictate-bench" }
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-updater = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-process = "2"
+tauri-plugin-single-instance = "2"
+
+[lints]
+workspace = true

@@ -49,8 +49,12 @@ pub fn score(
         let mut a = vec![vec![false; spk.len()]; n];
         for t in turns {
             let si = spk.iter().position(|s| *s == t.speaker.0).unwrap_or(0);
-            for f in (t.start_ms / frame_ms) as usize..((t.end_ms / frame_ms) as usize).min(n) {
-                a[f][si] = true;
+            let (lo, hi) = (
+                (t.start_ms / frame_ms) as usize,
+                ((t.end_ms / frame_ms) as usize).min(n),
+            );
+            for row in a.iter_mut().take(hi).skip(lo) {
+                row[si] = true;
             }
         }
         a
@@ -93,7 +97,7 @@ pub fn score(
     for p in &mut pairs {
         p.0 = co[p.1][p.2];
     }
-    pairs.sort_by(|a, b| b.0.cmp(&a.0));
+    pairs.sort_by_key(|p| std::cmp::Reverse(p.0));
     for (c, i, j) in pairs {
         if c > 0 && map[i].is_none() && !used[j] {
             map[i] = Some(j);

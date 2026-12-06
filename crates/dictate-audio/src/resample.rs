@@ -55,7 +55,7 @@ impl StreamResampler {
         }
         let real = self.pending.len();
         let pad = self.chunk - real;
-        self.pending.extend(std::iter::repeat(0.0).take(pad));
+        self.pending.extend(std::iter::repeat_n(0.0, pad));
         let out = self.push(&[])?;
         // Trim output proportional to padding.
         let keep = (out.len() * real) / self.chunk;

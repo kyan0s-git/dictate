@@ -63,11 +63,7 @@ pub fn installed(paths: &AppPaths) -> Vec<InstalledModel> {
     out
 }
 
-pub fn by_role<'a>(
-    models: &'a [InstalledModel],
-    role: Role,
-    tier: Tier,
-) -> Option<&'a InstalledModel> {
+pub fn by_role(models: &[InstalledModel], role: Role, tier: Tier) -> Option<&InstalledModel> {
     models
         .iter()
         .filter(|m| m.entry.role == role)
