@@ -51,9 +51,24 @@ pub fn spans_to_ms(spans: &[SpeechSpan], rate: u64, offset_ms: u64) -> Vec<(u64,
 
 /// Collapse an n-gram (n = 1..=6) repeated more than `max_repeats` times in a
 /// row down to a single occurrence. Returns (words, loops_found).
-pub fn collapse_loops(mut words: Vec<Word>, max_repeats: usize) -> (Vec<Word>, usize) {
+pub fn collapse_loops(words: Vec<Word>, max_repeats: usize) -> (Vec<Word>, usize) {
+    collapse_ngrams(words, 1..=6, max_repeats)
+}
+
+/// Collapse a phrase of 7-24 words that is immediately repeated verbatim.
+/// People almost never do that; decoders in a loop, and duplicated audio at
+/// chunk edges, do (seen in the babble-noise eval case).
+pub fn collapse_long_repeats(words: Vec<Word>) -> (Vec<Word>, usize) {
+    collapse_ngrams(words, 7..=24, 1)
+}
+
+fn collapse_ngrams(
+    mut words: Vec<Word>,
+    sizes: std::ops::RangeInclusive<usize>,
+    max_repeats: usize,
+) -> (Vec<Word>, usize) {
     let mut found = 0;
-    for n in 1..=6usize {
+    for n in sizes {
         let mut i = 0;
         while i + n <= words.len() {
             let key: Vec<String> = words[i..i + n].iter().map(|w| norm(&w.text)).collect();
@@ -102,6 +117,7 @@ pub fn drop_stock_phrases(words: Vec<Word>) -> Vec<Word> {
 pub fn apply(words: Vec<Word>, speech_ms: &[(u64, u64)]) -> Vec<Word> {
     let words = drop_non_speech(words, speech_ms, 300);
     let (words, _) = collapse_loops(words, 3);
+    let (words, _) = collapse_long_repeats(words);
     drop_stock_phrases(words)
 }
 
@@ -124,6 +140,23 @@ mod tests {
         assert_eq!(n, 1);
         let (w, n) = collapse_loops(ws("no no we disagree"), 3);
         assert_eq!((w.len(), n), (4, 0));
+    }
+    #[test]
+    fn long_verbatim_repeat_is_collapsed_once() {
+        let (w, n) = collapse_long_repeats(ws(
+            "she said just the one with all the splendor and magnificence just the one with all the splendor and magnificence then left",
+        ));
+        assert_eq!(n, 1);
+        assert_eq!(
+            w.iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+            "she said just the one with all the splendor and magnificence then left"
+        );
+        // A short phrase said twice is normal speech and stays.
+        let (w, n) = collapse_long_repeats(ws("very good very good thank you"));
+        assert_eq!((w.len(), n), (6, 0));
     }
 
     #[test]

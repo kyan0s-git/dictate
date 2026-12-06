@@ -223,6 +223,10 @@ pub fn transcribe_long(
         on_chunk(i + 1, total, &words)?;
     }
     words.sort_by_key(|w| w.start_ms);
+    if opts.guards {
+        // Repeats can straddle chunks (overlapping context at an edge).
+        words = guards::collapse_long_repeats(words).0;
+    }
     if attempted > 0 && failed_chunks == attempted {
         return Err(DictateError::Inference(
             "no chunk could be transcribed".into(),
