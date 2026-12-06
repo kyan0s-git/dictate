@@ -1,0 +1,16 @@
+[package]
+name = "dictate-core"
+description = "Domain types, errors, session state machine and configuration for Dictate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+time.workspace = true
+
+[lints]
+workspace = true

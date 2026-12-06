@@ -1,0 +1,87 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dictate-core",
+    "crates/dictate-crypto",
+    "crates/dictate-audio",
+    "crates/dictate-store",
+    "crates/dictate-asr",
+    "crates/dictate-diar",
+    "crates/dictate-align",
+    "crates/dictate-llm",
+    "crates/dictate-worker",
+    "crates/dictate-bench",
+    "app/src-tauri",
+]
+default-members = [
+    "crates/dictate-core",
+    "crates/dictate-crypto",
+    "crates/dictate-audio",
+    "crates/dictate-store",
+    "crates/dictate-asr",
+    "crates/dictate-diar",
+    "crates/dictate-align",
+    "crates/dictate-llm",
+    "crates/dictate-worker",
+    "crates/dictate-bench",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "UNLICENSED"
+repository = "https://github.com/kyan0s-git/dictate"
+
+[workspace.dependencies]
+dictate-core = { path = "crates/dictate-core" }
+dictate-crypto = { path = "crates/dictate-crypto" }
+dictate-audio = { path = "crates/dictate-audio" }
+dictate-store = { path = "crates/dictate-store" }
+dictate-asr = { path = "crates/dictate-asr" }
+dictate-diar = { path = "crates/dictate-diar" }
+dictate-align = { path = "crates/dictate-align" }
+dictate-llm = { path = "crates/dictate-llm" }
+dictate-worker = { path = "crates/dictate-worker" }
+
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+postcard = { version = "1", features = ["alloc"] }
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+chacha20poly1305 = { version = "0.10", features = ["std"] }
+argon2 = "0.5"
+rand = "0.8"
+zeroize = { version = "1", features = ["derive"] }
+blake3 = "1"
+sha2 = "0.10"
+hex = "0.4"
+rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl", "blob"] }
+zstd = "0.13"
+flacenc = "0.4"
+claxon = "0.4"
+ogg = "0.9"
+rubato = "0.15"
+tempfile = "3"
+proptest = "1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = 3
+
+[profile.dev.package."*"]
+opt-level = 2

@@ -1,0 +1,10 @@
+/target
+node_modules/
+/app/dist/
+/app/.svelte-kit/
+/app/src-tauri/gen/
+*.spool
+*.opus.enc
+/models/*/
+!/models/manifest/
+.DS_Store

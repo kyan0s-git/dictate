@@ -1,0 +1,32 @@
+[package]
+name = "dictate-audio"
+description = "Capture, DSP, crash-safe encrypted spool and Opus warm storage for Dictate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# Live device capture via cpal (needs ALSA dev headers on Linux).
+capture = ["dep:cpal", "dep:rtrb"]
+
+[dependencies]
+dictate-core.workspace = true
+dictate-crypto.workspace = true
+flacenc.workspace = true
+claxon.workspace = true
+ogg.workspace = true
+rubato.workspace = true
+opus = "0.3"
+tracing.workspace = true
+serde.workspace = true
+fs2 = "0.4"
+cpal = { version = "0.15", optional = true }
+rtrb = { version = "0.3", optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true
