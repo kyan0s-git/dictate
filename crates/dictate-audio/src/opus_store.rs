@@ -40,8 +40,10 @@ fn op_err(e: impl std::fmt::Display) -> DictateError {
 
 /// Encode mono 16 kHz PCM to an Ogg Opus byte stream.
 pub fn encode_ogg_opus(pcm: &[i16], quality: OpusQuality) -> Result<Vec<u8>> {
-    let mut enc = opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip).map_err(op_err)?;
-    enc.set_bitrate(opus::Bitrate::Bits(quality.bitrate())).map_err(op_err)?;
+    let mut enc =
+        opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip).map_err(op_err)?;
+    enc.set_bitrate(opus::Bitrate::Bits(quality.bitrate()))
+        .map_err(op_err)?;
 
     let mut out = Vec::with_capacity(pcm.len() / 8);
     {
@@ -54,14 +56,16 @@ pub fn encode_ogg_opus(pcm: &[i16], quality: OpusQuality) -> Result<Vec<u8>> {
         head.extend_from_slice(&RATE.to_le_bytes());
         head.extend_from_slice(&0i16.to_le_bytes());
         head.push(0); // mapping family
-        w.write_packet(head, SERIAL, PacketWriteEndInfo::EndPage, 0).map_err(op_err)?;
+        w.write_packet(head, SERIAL, PacketWriteEndInfo::EndPage, 0)
+            .map_err(op_err)?;
         let vendor = b"dictate";
         let mut tags = Vec::new();
         tags.extend_from_slice(b"OpusTags");
         tags.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
         tags.extend_from_slice(vendor);
         tags.extend_from_slice(&0u32.to_le_bytes());
-        w.write_packet(tags, SERIAL, PacketWriteEndInfo::EndPage, 0).map_err(op_err)?;
+        w.write_packet(tags, SERIAL, PacketWriteEndInfo::EndPage, 0)
+            .map_err(op_err)?;
 
         let frames = pcm.len().div_ceil(FRAME).max(1);
         let mut buf = [0u8; 4000];
@@ -87,7 +91,8 @@ pub fn encode_ogg_opus(pcm: &[i16], quality: OpusQuality) -> Result<Vec<u8>> {
             } else {
                 PacketWriteEndInfo::NormalPacket
             };
-            w.write_packet(buf[..n].to_vec(), SERIAL, info, granule).map_err(op_err)?;
+            w.write_packet(buf[..n].to_vec(), SERIAL, info, granule)
+                .map_err(op_err)?;
         }
     }
     Ok(out)
@@ -128,7 +133,11 @@ pub fn seal_file_bytes(key: &Key, plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8
     let mut out = Vec::with_capacity(plaintext.len() + plaintext.len() / ENC_CHUNK * 20 + 64);
     out.extend_from_slice(ENC_MAGIC);
     out.extend_from_slice(&s.prefix());
-    let chunks: Vec<&[u8]> = if plaintext.is_empty() { vec![&[][..]] } else { plaintext.chunks(ENC_CHUNK).collect() };
+    let chunks: Vec<&[u8]> = if plaintext.is_empty() {
+        vec![&[][..]]
+    } else {
+        plaintext.chunks(ENC_CHUNK).collect()
+    };
     let n = chunks.len();
     for (i, c) in chunks.into_iter().enumerate() {
         let ct = s.seal(c, aad, i + 1 == n)?;
@@ -149,7 +158,10 @@ pub fn open_file_bytes(key: &Key, sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>> 
     let mut pos = 8 + NONCE_PREFIX_LEN;
     let mut out = Vec::new();
     while pos < sealed.len() {
-        let lb: [u8; 4] = sealed.get(pos..pos + 4).and_then(|s| s.try_into().ok()).ok_or_else(bad)?;
+        let lb: [u8; 4] = sealed
+            .get(pos..pos + 4)
+            .and_then(|s| s.try_into().ok())
+            .ok_or_else(bad)?;
         let len = u32::from_le_bytes(lb) as usize;
         pos += 4;
         let ct = sealed.get(pos..pos + len).ok_or_else(bad)?;

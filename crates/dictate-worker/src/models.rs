@@ -69,12 +69,25 @@ struct Signed<'a> {
 
 pub fn verify_manifest(signed_json: &str, public_key_b64: &str) -> Result<Manifest> {
     let crypto = |m: &str| DictateError::Crypto(format!("manifest: {m}"));
-    let signed: Signed<'_> = serde_json::from_str(signed_json).map_err(|e| crypto(&e.to_string()))?;
+    let signed: Signed<'_> =
+        serde_json::from_str(signed_json).map_err(|e| crypto(&e.to_string()))?;
     let b64 = base64::engine::general_purpose::STANDARD;
-    let pk: [u8; 32] = b64.decode(public_key_b64).map_err(|_| crypto("bad key"))?.try_into().map_err(|_| crypto("bad key length"))?;
+    let pk: [u8; 32] = b64
+        .decode(public_key_b64)
+        .map_err(|_| crypto("bad key"))?
+        .try_into()
+        .map_err(|_| crypto("bad key length"))?;
     let key = VerifyingKey::from_bytes(&pk).map_err(|_| crypto("bad key"))?;
-    let sig: [u8; 64] = b64.decode(&signed.signature).map_err(|_| crypto("bad signature"))?.try_into().map_err(|_| crypto("bad signature length"))?;
-    key.verify(signed.manifest.get().as_bytes(), &Signature::from_bytes(&sig)).map_err(|_| crypto("signature does not verify"))?;
+    let sig: [u8; 64] = b64
+        .decode(&signed.signature)
+        .map_err(|_| crypto("bad signature"))?
+        .try_into()
+        .map_err(|_| crypto("bad signature length"))?;
+    key.verify(
+        signed.manifest.get().as_bytes(),
+        &Signature::from_bytes(&sig),
+    )
+    .map_err(|_| crypto("signature does not verify"))?;
     serde_json::from_str(signed.manifest.get()).map_err(|e| crypto(&e.to_string()))
 }
 
@@ -96,9 +109,13 @@ pub fn sha256_file(path: &Path) -> Result<String> {
 pub fn verify_installed(entry: &ModelEntry, dir: &Path) -> Result<()> {
     for f in &entry.files {
         let p = dir.join(&f.path);
-        let got = sha256_file(&p).map_err(|_| DictateError::Model(format!("{}: missing {}", entry.id, f.path)))?;
+        let got = sha256_file(&p)
+            .map_err(|_| DictateError::Model(format!("{}: missing {}", entry.id, f.path)))?;
         if !got.eq_ignore_ascii_case(&f.sha256) {
-            return Err(DictateError::Model(format!("{}: {} failed hash check", entry.id, f.path)));
+            return Err(DictateError::Model(format!(
+                "{}: {} failed hash check",
+                entry.id, f.path
+            )));
         }
     }
     Ok(())
@@ -109,7 +126,8 @@ pub fn defaults_for<'a>(manifest: &'a Manifest, tier: Tier, language: &str) -> V
     use std::collections::HashMap;
     let mut by_role: HashMap<Role, &ModelEntry> = HashMap::new();
     for m in &manifest.models {
-        let lang_ok = m.languages.is_empty() || m.languages.iter().any(|l| l == language || l == "*");
+        let lang_ok =
+            m.languages.is_empty() || m.languages.iter().any(|l| l == language || l == "*");
         if !lang_ok || !m.tiers.contains(&tier) {
             continue;
         }
@@ -163,6 +181,42 @@ mod tests {
         verify_installed(&e, d.path())?;
         std::fs::write(d.path().join("a.onnx"), b"abd")?;
         assert!(verify_installed(&e, d.path()).is_err());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod bundled {
+    use super::*;
+
+    #[test]
+    fn bundled_manifest_is_well_formed() -> std::result::Result<(), serde_json::Error> {
+        let m: Manifest =
+            serde_json::from_str(include_str!("../../../models/manifest/models.json"))?;
+        assert_eq!(m.schema, 1);
+        for e in &m.models {
+            assert!(!e.files.is_empty(), "{}", e.id);
+            for f in &e.files {
+                assert_eq!(f.sha256.len(), 64, "{}/{}", e.id, f.path);
+                assert!(f.url.starts_with("https://"), "{}", f.url);
+                assert!(f.size > 0);
+            }
+        }
+        for tier in [Tier::A, Tier::B, Tier::C] {
+            let roles: Vec<Role> = defaults_for(&m, tier, "en")
+                .iter()
+                .map(|e| e.role)
+                .collect();
+            for r in [
+                Role::Vad,
+                Role::FinalAsr,
+                Role::Segmentation,
+                Role::Embedding,
+                Role::Llm,
+            ] {
+                assert!(roles.contains(&r), "{tier:?} lacks {r:?}");
+            }
+        }
         Ok(())
     }
 }

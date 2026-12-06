@@ -30,8 +30,18 @@ fn speakers(turns: &[SpeakerTurn]) -> Vec<u32> {
 }
 
 /// `collar_ms` around reference boundaries is not scored (0 = strict).
-pub fn score(reference: &[SpeakerTurn], hypothesis: &[SpeakerTurn], frame_ms: u64, collar_ms: u64) -> DerStats {
-    let end = reference.iter().chain(hypothesis).map(|t| t.end_ms).max().unwrap_or(0);
+pub fn score(
+    reference: &[SpeakerTurn],
+    hypothesis: &[SpeakerTurn],
+    frame_ms: u64,
+    collar_ms: u64,
+) -> DerStats {
+    let end = reference
+        .iter()
+        .chain(hypothesis)
+        .map(|t| t.end_ms)
+        .max()
+        .unwrap_or(0);
     let n = (end / frame_ms + 1) as usize;
     let rs = speakers(reference);
     let hs = speakers(hypothesis);
@@ -77,7 +87,9 @@ pub fn score(reference: &[SpeakerTurn], hypothesis: &[SpeakerTurn], frame_ms: u6
     // Hungarian is unnecessary at meeting-scale speaker counts).
     let mut map: Vec<Option<usize>> = vec![None; rs.len()];
     let mut used = vec![false; hs.len()];
-    let mut pairs: Vec<(u64, usize, usize)> = (0..rs.len()).flat_map(|i| (0..hs.len()).map(move |j| (0, i, j))).collect();
+    let mut pairs: Vec<(u64, usize, usize)> = (0..rs.len())
+        .flat_map(|i| (0..hs.len()).map(move |j| (0, i, j)))
+        .collect();
     for p in &mut pairs {
         p.0 = co[p.1][p.2];
     }
@@ -95,7 +107,9 @@ pub fn score(reference: &[SpeakerTurn], hypothesis: &[SpeakerTurn], frame_ms: u6
         }
         let nr = ra[f].iter().filter(|x| **x).count() as u64;
         let nh = ha[f].iter().filter(|x| **x).count() as u64;
-        let correct = (0..rs.len()).filter(|&i| ra[f][i] && map[i].is_some_and(|j| ha[f][j])).count() as u64;
+        let correct = (0..rs.len())
+            .filter(|&i| ra[f][i] && map[i].is_some_and(|j| ha[f][j]))
+            .count() as u64;
         s.reference_ms += nr * frame_ms;
         s.missed_ms += nr.saturating_sub(nh) * frame_ms;
         s.false_alarm_ms += nh.saturating_sub(nr) * frame_ms;
@@ -110,7 +124,12 @@ mod tests {
     use dictate_core::SpeakerId;
 
     fn t(s: u64, e: u64, sp: u32) -> SpeakerTurn {
-        SpeakerTurn { start_ms: s, end_ms: e, speaker: SpeakerId(sp), confidence: 1.0 }
+        SpeakerTurn {
+            start_ms: s,
+            end_ms: e,
+            speaker: SpeakerId(sp),
+            confidence: 1.0,
+        }
     }
 
     #[test]

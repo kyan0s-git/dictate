@@ -39,5 +39,10 @@ pub trait AsrEngine: Send {
     }
     /// Transcribe 16 kHz mono audio. Word times are absolute: `offset_ms` is
     /// added to model-relative times.
-    fn transcribe(&mut self, pcm: &[f32], offset_ms: u64, opts: &DecodeOptions) -> Result<Vec<Word>>;
+    fn transcribe(
+        &mut self,
+        pcm: &[f32],
+        offset_ms: u64,
+        opts: &DecodeOptions,
+    ) -> Result<Vec<Word>>;
 }

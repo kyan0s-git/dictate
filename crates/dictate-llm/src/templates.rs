@@ -18,7 +18,11 @@ pub struct Template {
 }
 
 fn s(key: &str, title: &str, instruction: &str) -> SectionSpec {
-    SectionSpec { key: key.into(), title: title.into(), instruction: instruction.into() }
+    SectionSpec {
+        key: key.into(),
+        title: title.into(),
+        instruction: instruction.into(),
+    }
 }
 
 impl Template {
@@ -27,47 +31,115 @@ impl Template {
             "lecture" => (
                 "Lecture",
                 vec![
-                    s("key_points", "Key points", "Main ideas and arguments, in teaching order."),
-                    s("concepts", "Key concepts & definitions", "Terms the speaker defined or explained, as 'Term: definition'."),
-                    s("examples", "Examples & formulas", "Worked examples, formulas, numbers or cases mentioned."),
-                    s("questions", "Questions raised", "Questions asked by anyone, with the answer if one was given."),
-                    s("exam", "Likely exam points", "Anything the speaker flagged as important, assessed, or 'on the exam'."),
+                    s(
+                        "key_points",
+                        "Key points",
+                        "Main ideas and arguments, in teaching order.",
+                    ),
+                    s(
+                        "concepts",
+                        "Key concepts & definitions",
+                        "Terms the speaker defined or explained, as 'Term: definition'.",
+                    ),
+                    s(
+                        "examples",
+                        "Examples & formulas",
+                        "Worked examples, formulas, numbers or cases mentioned.",
+                    ),
+                    s(
+                        "questions",
+                        "Questions raised",
+                        "Questions asked by anyone, with the answer if one was given.",
+                    ),
+                    s(
+                        "exam",
+                        "Likely exam points",
+                        "Anything the speaker flagged as important, assessed, or 'on the exam'.",
+                    ),
                     s("actions", "To do", "Assignments, readings, deadlines."),
                 ],
             ),
             "meeting" => (
                 "Meeting",
                 vec![
-                    s("decisions", "Decisions", "Decisions that were actually agreed, not proposals."),
-                    s("actions", "Action items", "Tasks someone committed to. Format: 'Owner — task (due date if stated)'."),
+                    s(
+                        "decisions",
+                        "Decisions",
+                        "Decisions that were actually agreed, not proposals.",
+                    ),
+                    s(
+                        "actions",
+                        "Action items",
+                        "Tasks someone committed to. Format: 'Owner — task (due date if stated)'.",
+                    ),
                     s("key_points", "Discussion", "Main topics and positions."),
-                    s("questions", "Open questions", "Unresolved questions or disagreements."),
-                    s("risks", "Risks & blockers", "Risks, blockers or concerns raised."),
+                    s(
+                        "questions",
+                        "Open questions",
+                        "Unresolved questions or disagreements.",
+                    ),
+                    s(
+                        "risks",
+                        "Risks & blockers",
+                        "Risks, blockers or concerns raised.",
+                    ),
                 ],
             ),
             "standup" => (
                 "Stand-up",
                 vec![
-                    s("updates", "Updates", "What each person did / will do, as 'Name: update'."),
-                    s("blockers", "Blockers", "Anything blocking progress, with who can help."),
-                    s("actions", "Action items", "Follow-ups someone committed to."),
+                    s(
+                        "updates",
+                        "Updates",
+                        "What each person did / will do, as 'Name: update'.",
+                    ),
+                    s(
+                        "blockers",
+                        "Blockers",
+                        "Anything blocking progress, with who can help.",
+                    ),
+                    s(
+                        "actions",
+                        "Action items",
+                        "Follow-ups someone committed to.",
+                    ),
                 ],
             ),
             "interview" => (
                 "Interview",
                 vec![
-                    s("key_points", "Highlights", "Notable answers and experience."),
-                    s("evidence", "Evidence for criteria", "Concrete examples the candidate gave."),
-                    s("concerns", "Concerns", "Gaps or concerns, stated neutrally."),
+                    s(
+                        "key_points",
+                        "Highlights",
+                        "Notable answers and experience.",
+                    ),
+                    s(
+                        "evidence",
+                        "Evidence for criteria",
+                        "Concrete examples the candidate gave.",
+                    ),
+                    s(
+                        "concerns",
+                        "Concerns",
+                        "Gaps or concerns, stated neutrally.",
+                    ),
                     s("actions", "Next steps", "Agreed next steps."),
                 ],
             ),
             "sales_call" => (
                 "Sales call",
                 vec![
-                    s("needs", "Customer needs", "Problems and goals the customer described."),
+                    s(
+                        "needs",
+                        "Customer needs",
+                        "Problems and goals the customer described.",
+                    ),
                     s("objections", "Objections", "Concerns or objections raised."),
-                    s("decisions", "Agreements", "Anything agreed (pricing, pilot, timeline)."),
+                    s(
+                        "decisions",
+                        "Agreements",
+                        "Anything agreed (pricing, pilot, timeline).",
+                    ),
                     s("actions", "Next steps", "Follow-ups with owners."),
                 ],
             ),
@@ -75,17 +147,36 @@ impl Template {
                 "Site visit",
                 vec![
                     s("findings", "Findings", "Observations and measurements."),
-                    s("risks", "Safety & risks", "Hazards or compliance issues mentioned."),
-                    s("actions", "Follow-ups", "Repairs, orders or tasks with owners."),
+                    s(
+                        "risks",
+                        "Safety & risks",
+                        "Hazards or compliance issues mentioned.",
+                    ),
+                    s(
+                        "actions",
+                        "Follow-ups",
+                        "Repairs, orders or tasks with owners.",
+                    ),
                 ],
             ),
             _ => return None,
         };
-        Some(Template { id: id.into(), name: name.into(), sections })
+        Some(Template {
+            id: id.into(),
+            name: name.into(),
+            sections,
+        })
     }
 
     pub fn builtin_ids() -> &'static [&'static str] {
-        &["lecture", "meeting", "standup", "interview", "sales_call", "site_visit"]
+        &[
+            "lecture",
+            "meeting",
+            "standup",
+            "interview",
+            "sales_call",
+            "site_visit",
+        ]
     }
 
     /// Custom templates are shared as JSON files.

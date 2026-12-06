@@ -21,7 +21,10 @@ impl fmt::Display for ErrorCode {
 
 macro_rules! code {
     ($d:literal, $n:literal) => {
-        ErrorCode { domain: $d, number: $n }
+        ErrorCode {
+            domain: $d,
+            number: $n,
+        }
     };
 }
 
@@ -50,9 +53,17 @@ pub enum DictateError {
     #[error("update error: {0}")]
     Update(String),
     #[error("invalid state transition from {from:?} on {event:?}")]
-    InvalidTransition { from: crate::SessionState, event: crate::Transition },
+    InvalidTransition {
+        from: crate::SessionState,
+        event: crate::Transition,
+    },
     #[error("not found: {0}")]
     NotFound(String),
+    /// Download or remote-service failure (only for opt-in network features).
+    #[error("network error: {0}")]
+    Network(String),
+    #[error("cancelled")]
+    Cancelled,
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -70,6 +81,8 @@ impl DictateError {
             Self::Update(_) => code!("UPD", 1),
             Self::InvalidTransition { .. } => code!("STATE", 1),
             Self::NotFound(_) => code!("NF", 1),
+            Self::Network(_) => code!("NET", 1),
+            Self::Cancelled => code!("CANCEL", 1),
             Self::Internal(_) => code!("INT", 1),
         }
     }
@@ -87,12 +100,17 @@ impl DictateError {
             Self::Update(_) => "The update could not be installed. You can keep using the current version.",
             Self::InvalidTransition { .. } | Self::Internal(_) => "Something unexpected happened. Please send a diagnostics bundle.",
             Self::NotFound(_) => "The item no longer exists.",
+            Self::Network(_) => "Check your internet connection. Downloads resume where they stopped.",
+            Self::Cancelled => "Cancelled.",
         }
     }
 
     /// Whether retrying the same operation may succeed.
     pub fn is_transient(&self) -> bool {
-        matches!(self, Self::Device(_) | Self::Inference(_) | Self::Update(_))
+        matches!(
+            self,
+            Self::Device(_) | Self::Inference(_) | Self::Update(_) | Self::Network(_)
+        )
     }
 }
 
@@ -114,6 +132,9 @@ mod tests {
     #[test]
     fn codes_format_stably() {
         assert_eq!(DictateError::DiskFull.code().to_string(), "E-STOR-002");
-        assert_eq!(DictateError::Model("x".into()).code().to_string(), "E-MODEL-001");
+        assert_eq!(
+            DictateError::Model("x".into()).code().to_string(),
+            "E-MODEL-001"
+        );
     }
 }

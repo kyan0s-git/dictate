@@ -17,7 +17,13 @@ impl ScriptedEngine {
             .split(' ')
             .map(String::from)
             .collect();
-        Self { words_per_s, vocabulary, fail_when_longer_than_s: None, calls: 0, counter: 0 }
+        Self {
+            words_per_s,
+            vocabulary,
+            fail_when_longer_than_s: None,
+            calls: 0,
+            counter: 0,
+        }
     }
 }
 
@@ -30,19 +36,33 @@ impl AsrEngine for ScriptedEngine {
         4.0
     }
 
-    fn transcribe(&mut self, pcm: &[f32], offset_ms: u64, _opts: &DecodeOptions) -> Result<Vec<Word>> {
+    fn transcribe(
+        &mut self,
+        pcm: &[f32],
+        offset_ms: u64,
+        _opts: &DecodeOptions,
+    ) -> Result<Vec<Word>> {
         self.calls += 1;
         let dur = pcm.len() as f32 / 16_000.0;
         if self.fail_when_longer_than_s.is_some_and(|m| dur > m) {
             return Err(DictateError::Inference("simulated out-of-memory".into()));
         }
         let n = (dur * self.words_per_s).floor() as usize;
-        let step = if n > 0 { (dur * 1000.0) as u64 / n as u64 } else { 0 };
+        let step = if n > 0 {
+            (dur * 1000.0) as u64 / n as u64
+        } else {
+            0
+        };
         Ok((0..n)
             .map(|i| {
                 let text = self.vocabulary[self.counter % self.vocabulary.len()].clone();
                 self.counter += 1;
-                Word::new(text, offset_ms + i as u64 * step, offset_ms + (i as u64 + 1) * step, 0.8)
+                Word::new(
+                    text,
+                    offset_ms + i as u64 * step,
+                    offset_ms + (i as u64 + 1) * step,
+                    0.8,
+                )
             })
             .collect())
     }

@@ -15,7 +15,13 @@ fn rms(x: &[f32]) -> f32 {
 
 /// Keep only mic speech frames where the mic is meaningfully louder than the
 /// system channel (else it is bleed from the speakers).
-pub fn suppress_bleed(mic_spans: &[SpeechSpan], mic: &[f32], system: &[f32], frame: usize, ratio: f32) -> Vec<SpeechSpan> {
+pub fn suppress_bleed(
+    mic_spans: &[SpeechSpan],
+    mic: &[f32],
+    system: &[f32],
+    frame: usize,
+    ratio: f32,
+) -> Vec<SpeechSpan> {
     let mut out = Vec::new();
     for sp in mic_spans {
         let mut cur: Option<usize> = None;
@@ -36,7 +42,10 @@ pub fn suppress_bleed(mic_spans: &[SpeechSpan], mic: &[f32], system: &[f32], fra
             i = e;
         }
         if let Some(st) = cur {
-            out.push(SpeechSpan { start: st, end: sp.end });
+            out.push(SpeechSpan {
+                start: st,
+                end: sp.end,
+            });
         }
     }
     out.retain(|s| s.end - s.start >= frame * 3);
@@ -46,7 +55,12 @@ pub fn suppress_bleed(mic_spans: &[SpeechSpan], mic: &[f32], system: &[f32], fra
 pub fn spans_to_turns(spans: &[SpeechSpan], speaker: SpeakerId, rate: u64) -> Vec<SpeakerTurn> {
     spans
         .iter()
-        .map(|s| SpeakerTurn { start_ms: s.start as u64 * 1000 / rate, end_ms: s.end as u64 * 1000 / rate, speaker, confidence: 1.0 })
+        .map(|s| SpeakerTurn {
+            start_ms: s.start as u64 * 1000 / rate,
+            end_ms: s.end as u64 * 1000 / rate,
+            speaker,
+            confidence: 1.0,
+        })
         .collect()
 }
 
@@ -62,7 +76,10 @@ pub fn diarize_two_channel(
     let own = suppress_bleed(&mic_spans, mic, system, 480, 1.5);
     let mut turns = spans_to_turns(&own, YOU, 16_000);
     let remote = diarizer.diarize(system, opts)?;
-    turns.extend(remote.into_iter().map(|t| SpeakerTurn { speaker: SpeakerId(t.speaker.0 + 1), ..t }));
+    turns.extend(remote.into_iter().map(|t| SpeakerTurn {
+        speaker: SpeakerId(t.speaker.0 + 1),
+        ..t
+    }));
     turns.sort_by_key(|t| (t.start_ms, t.speaker));
     Ok(turns)
 }
@@ -82,7 +99,10 @@ mod tests {
             sys[n + i] = (i as f32 * 0.05).sin() * 0.5;
             mic[n + i] = sys[n + i] * 0.2;
         }
-        let spans = [SpeechSpan { start: 0, end: 2 * n }];
+        let spans = [SpeechSpan {
+            start: 0,
+            end: 2 * n,
+        }];
         let own = suppress_bleed(&spans, &mic, &sys, 480, 1.5);
         assert_eq!(own.len(), 1);
         assert!(own[0].end <= n + 480, "{own:?}");

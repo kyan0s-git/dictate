@@ -30,7 +30,12 @@ pub struct DiarizeOptions {
 
 impl Default for DiarizeOptions {
     fn default() -> Self {
-        Self { num_speakers: None, threshold: 0.5, min_duration_on_s: 0.3, min_duration_off_s: 0.5 }
+        Self {
+            num_speakers: None,
+            threshold: 0.5,
+            min_duration_on_s: 0.3,
+            min_duration_off_s: 0.5,
+        }
     }
 }
 

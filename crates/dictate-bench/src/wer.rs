@@ -30,7 +30,13 @@ impl WerStats {
 pub fn normalize(s: &str) -> Vec<String> {
     s.to_lowercase()
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '\'' {
+                c
+            } else {
+                ' '
+            }
+        })
         .collect::<String>()
         .split_whitespace()
         .map(String::from)
@@ -40,7 +46,10 @@ pub fn normalize(s: &str) -> Vec<String> {
 pub fn score(reference: &str, hypothesis: &str) -> WerStats {
     let r = normalize(reference);
     let h = normalize(hypothesis);
-    let mut s = WerStats { reference_words: r.len(), ..Default::default() };
+    let mut s = WerStats {
+        reference_words: r.len(),
+        ..Default::default()
+    };
     for op in align_words(&r, &h, |a, b| a == b) {
         match op {
             AlignOp::Substitute(..) => s.substitutions += 1,

@@ -28,7 +28,12 @@ pub struct EnergyVad {
 impl Default for EnergyVad {
     fn default() -> Self {
         // 30 ms frames at 16 kHz.
-        Self { frame: 480, margin_db: 9.0, min_speech_frames: 5, hangover_frames: 10 }
+        Self {
+            frame: 480,
+            margin_db: 9.0,
+            min_speech_frames: 5,
+            hangover_frames: 10,
+        }
     }
 }
 
@@ -60,7 +65,10 @@ impl Vad for EnergyVad {
                 if quiet > self.hangover_frames {
                     let end = i + 1 - quiet;
                     if end - s >= self.min_speech_frames {
-                        spans.push(SpeechSpan { start: s * self.frame, end: (end * self.frame).min(pcm.len()) });
+                        spans.push(SpeechSpan {
+                            start: s * self.frame,
+                            end: (end * self.frame).min(pcm.len()),
+                        });
                     }
                     start = None;
                     quiet = 0;
@@ -70,7 +78,10 @@ impl Vad for EnergyVad {
         if let Some(s) = start {
             let end = dbs.len() - quiet;
             if end - s >= self.min_speech_frames {
-                spans.push(SpeechSpan { start: s * self.frame, end: (end * self.frame).min(pcm.len()) });
+                spans.push(SpeechSpan {
+                    start: s * self.frame,
+                    end: (end * self.frame).min(pcm.len()),
+                });
             }
         }
         Ok(spans)
@@ -79,7 +90,12 @@ impl Vad for EnergyVad {
 
 /// Merge speech spans into ASR chunks of at most `max_len` samples, cutting
 /// only at pauses, with `pad` samples of context on each side.
-pub fn chunk_spans(spans: &[SpeechSpan], total: usize, max_len: usize, pad: usize) -> Vec<SpeechSpan> {
+pub fn chunk_spans(
+    spans: &[SpeechSpan],
+    total: usize,
+    max_len: usize,
+    pad: usize,
+) -> Vec<SpeechSpan> {
     let mut out: Vec<SpeechSpan> = Vec::new();
     for sp in spans {
         let s = sp.start.saturating_sub(pad);
@@ -90,7 +106,10 @@ pub fn chunk_spans(spans: &[SpeechSpan], total: usize, max_len: usize, pad: usiz
                 // Split over-long single spans.
                 let mut cs = s;
                 while e - cs > max_len {
-                    out.push(SpeechSpan { start: cs, end: cs + max_len });
+                    out.push(SpeechSpan {
+                        start: cs,
+                        end: cs + max_len,
+                    });
                     cs += max_len;
                 }
                 out.push(SpeechSpan { start: cs, end: e });
@@ -122,7 +141,17 @@ mod tests {
 
     #[test]
     fn chunking_respects_max_len() {
-        let spans = [SpeechSpan { start: 0, end: 100 }, SpeechSpan { start: 150, end: 300 }, SpeechSpan { start: 900, end: 2_000 }];
+        let spans = [
+            SpeechSpan { start: 0, end: 100 },
+            SpeechSpan {
+                start: 150,
+                end: 300,
+            },
+            SpeechSpan {
+                start: 900,
+                end: 2_000,
+            },
+        ];
         let c = chunk_spans(&spans, 2_000, 500, 10);
         assert!(c.iter().all(|s| s.end - s.start <= 500));
         assert_eq!(c[0], SpeechSpan { start: 0, end: 310 });

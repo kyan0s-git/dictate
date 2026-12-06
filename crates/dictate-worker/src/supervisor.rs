@@ -32,17 +32,35 @@ pub struct Supervisor {
 
 impl Supervisor {
     pub fn new(cfg: WorkerConfig) -> Self {
-        Self { cfg, running: None, max_attempts: 5 }
+        Self {
+            cfg,
+            running: None,
+            max_attempts: 5,
+        }
     }
 
     fn spawn(&mut self) -> Result<()> {
         let mut cmd = Command::new(&self.cfg.exe);
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
         lower_priority(&mut cmd);
-        let mut child = cmd.spawn().map_err(|e| DictateError::Internal(format!("spawn worker: {e}")))?;
-        let stdin = child.stdin.take().ok_or_else(|| DictateError::Internal("worker stdin".into()))?;
-        let stdout = child.stdout.take().ok_or_else(|| DictateError::Internal("worker stdout".into()))?;
-        let mut r = Running { child, stdin: BufWriter::new(stdin), stdout: BufReader::new(stdout) };
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| DictateError::Internal(format!("spawn worker: {e}")))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| DictateError::Internal("worker stdin".into()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| DictateError::Internal("worker stdout".into()))?;
+        let mut r = Running {
+            child,
+            stdin: BufWriter::new(stdin),
+            stdout: BufReader::new(stdout),
+        };
         write_msg(
             &mut r.stdin,
             &Request::Hello {
@@ -56,7 +74,11 @@ impl Supervisor {
         )?;
         match read_msg::<_, Event>(&mut r.stdout)? {
             Some(Event::Ready { .. }) => {}
-            other => return Err(DictateError::Internal(format!("worker did not start: {other:?}"))),
+            other => {
+                return Err(DictateError::Internal(format!(
+                    "worker did not start: {other:?}"
+                )))
+            }
         }
         self.running = Some(r);
         Ok(())
@@ -93,13 +115,20 @@ impl Supervisor {
     }
 
     fn run_job(&mut self, id: SessionId, on_event: &mut impl FnMut(&Event)) -> Result<bool> {
-        let r = self.running.as_mut().ok_or_else(|| DictateError::Internal("worker not running".into()))?;
+        let r = self
+            .running
+            .as_mut()
+            .ok_or_else(|| DictateError::Internal("worker not running".into()))?;
         write_msg(&mut r.stdin, &Request::Finalize { session_id: id })?;
         loop {
             match read_msg::<_, Event>(&mut r.stdout)? {
                 None => return Err(DictateError::Internal("worker exited".into())),
                 Some(Event::Finished { session_id, ok, .. }) if session_id == id => {
-                    on_event(&Event::Finished { session_id, ok, error_code: None });
+                    on_event(&Event::Finished {
+                        session_id,
+                        ok,
+                        error_code: None,
+                    });
                     return Ok(ok);
                 }
                 Some(ev) => on_event(&ev),
@@ -142,7 +171,9 @@ fn lower_priority(cmd: &mut Command) {
     if std::path::Path::new("/usr/bin/nice").exists() {
         *cmd = Command::new("/usr/bin/nice");
         cmd.arg("-n").arg("10").arg(exe).args(args);
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
     }
 }
 

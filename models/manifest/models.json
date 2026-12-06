@@ -1,0 +1,289 @@
+{
+  "schema": 1,
+  "min_app_version": "0.1.0",
+  "models": [
+    {
+      "id": "silero-vad-v5",
+      "version": "5",
+      "role": "vad",
+      "kind": "silero",
+      "license": "MIT",
+      "tiers": [
+        "A",
+        "B",
+        "C"
+      ],
+      "languages": [],
+      "files": [
+        {
+          "path": "silero_vad.onnx",
+          "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
+          "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+          "size": 643854
+        }
+      ]
+    },
+    {
+      "id": "parakeet-tdt-0.6b-v3-int8",
+      "version": "3",
+      "role": "final_asr",
+      "kind": "nemo_transducer",
+      "license": "CC-BY-4.0",
+      "tiers": [
+        "B",
+        "C"
+      ],
+      "languages": [
+        "en",
+        "de",
+        "es",
+        "fr",
+        "it",
+        "nl",
+        "pt",
+        "pl",
+        "ru",
+        "uk",
+        "sv",
+        "da",
+        "fi",
+        "cs",
+        "sk",
+        "sl",
+        "hr",
+        "hu",
+        "ro",
+        "bg",
+        "el",
+        "et",
+        "lv",
+        "lt",
+        "mt"
+      ],
+      "files": [
+        {
+          "path": "encoder.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/encoder.int8.onnx",
+          "sha256": "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479",
+          "size": 652282294
+        },
+        {
+          "path": "decoder.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/decoder.int8.onnx",
+          "sha256": "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5",
+          "size": 11845274
+        },
+        {
+          "path": "joiner.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/joiner.int8.onnx",
+          "sha256": "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98",
+          "size": 6355277
+        },
+        {
+          "path": "tokens.txt",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/tokens.txt",
+          "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+          "size": 93939
+        }
+      ]
+    },
+    {
+      "id": "moonshine-base-en-int8",
+      "version": "1",
+      "role": "final_asr",
+      "kind": "moonshine",
+      "license": "MIT",
+      "tiers": [
+        "A"
+      ],
+      "languages": [
+        "en"
+      ],
+      "files": [
+        {
+          "path": "preprocess.onnx",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8/resolve/main/preprocess.onnx",
+          "sha256": "ffa630d395c5ccf76f5d4954be5b882df76aaf6491519ec01fd82ea7a3819fb2",
+          "size": 14077290
+        },
+        {
+          "path": "encode.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8/resolve/main/encode.int8.onnx",
+          "sha256": "7e38770f776f2e5583a53b052936005df2ba5c833d7e09c2a5fd796b94bf73e2",
+          "size": 50311494
+        },
+        {
+          "path": "uncached_decode.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8/resolve/main/uncached_decode.int8.onnx",
+          "sha256": "c01f4b35093bcac20d352d23a75a539e772964579f9d024a90e5e6f09cae9987",
+          "size": 122120451
+        },
+        {
+          "path": "cached_decode.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8/resolve/main/cached_decode.int8.onnx",
+          "sha256": "2db74e51cedf64a8b1be3c8192e0bb5e4923af0e90bd9e87f8e8771873f8ea03",
+          "size": 99983837
+        },
+        {
+          "path": "tokens.txt",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8/resolve/main/tokens.txt",
+          "sha256": "1165c2aeb9f72f457a83be2d459a09054f27490acd9b41bd43794dfd25e296ea",
+          "size": 436688
+        }
+      ]
+    },
+    {
+      "id": "moonshine-tiny-en-int8",
+      "version": "1",
+      "role": "live_asr",
+      "kind": "moonshine",
+      "license": "MIT",
+      "tiers": [
+        "A",
+        "B",
+        "C"
+      ],
+      "languages": [
+        "en"
+      ],
+      "files": [
+        {
+          "path": "preprocess.onnx",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-tiny-en-int8/resolve/main/preprocess.onnx",
+          "sha256": "f33addce61a143460fe753b5ee5b7db255e5140b5b779c065b94f6c83ff0bf4e",
+          "size": 6800738
+        },
+        {
+          "path": "encode.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-tiny-en-int8/resolve/main/encode.int8.onnx",
+          "sha256": "8774dfba578de027ec6595c2c654a0836434489bc963a0db124a7f181f571acb",
+          "size": 18249187
+        },
+        {
+          "path": "uncached_decode.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-tiny-en-int8/resolve/main/uncached_decode.int8.onnx",
+          "sha256": "216737000dd5881a17aa043f6bbd286add33e4c3b0ae257153e2ec15438bdc41",
+          "size": 53216096
+        },
+        {
+          "path": "cached_decode.int8.onnx",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-tiny-en-int8/resolve/main/cached_decode.int8.onnx",
+          "sha256": "2aff28bba6a03d8dcf5c9feac45462629bae37317442299f28115ad09da773f6",
+          "size": 45264830
+        },
+        {
+          "path": "tokens.txt",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-tiny-en-int8/resolve/main/tokens.txt",
+          "sha256": "1165c2aeb9f72f457a83be2d459a09054f27490acd9b41bd43794dfd25e296ea",
+          "size": 436688
+        }
+      ]
+    },
+    {
+      "id": "pyannote-segmentation-3.0",
+      "version": "3.0",
+      "role": "segmentation",
+      "kind": "pyannote",
+      "license": "MIT",
+      "tiers": [
+        "A",
+        "B",
+        "C"
+      ],
+      "languages": [],
+      "files": [
+        {
+          "path": "model.onnx",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx",
+          "sha256": "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079",
+          "size": 5992913
+        }
+      ]
+    },
+    {
+      "id": "wespeaker-en-voxceleb-resnet34-lm",
+      "version": "1",
+      "role": "embedding",
+      "kind": "speaker_embedding",
+      "license": "Apache-2.0",
+      "tiers": [
+        "A",
+        "B",
+        "C"
+      ],
+      "languages": [],
+      "files": [
+        {
+          "path": "wespeaker_en_voxceleb_resnet34_LM.onnx",
+          "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx",
+          "sha256": "e9848563da86f263117134dfd7ad63c92355b37de492b55e325400c9d9c39012",
+          "size": 26530550
+        }
+      ]
+    },
+    {
+      "id": "gtcrn-simple",
+      "version": "1",
+      "role": "denoiser",
+      "kind": "gtcrn",
+      "license": "MIT",
+      "tiers": [
+        "A",
+        "B",
+        "C"
+      ],
+      "languages": [],
+      "files": [
+        {
+          "path": "gtcrn_simple.onnx",
+          "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx",
+          "sha256": "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534",
+          "size": 535638
+        }
+      ]
+    },
+    {
+      "id": "qwen3-4b-q4_k_m",
+      "version": "1",
+      "role": "llm",
+      "kind": "gguf",
+      "license": "Apache-2.0",
+      "tiers": [
+        "C"
+      ],
+      "languages": [
+        "*"
+      ],
+      "files": [
+        {
+          "path": "Qwen3-4B-Q4_K_M.gguf",
+          "url": "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
+          "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+          "size": 2497280256
+        }
+      ]
+    },
+    {
+      "id": "qwen3-1.7b-q4_k_m",
+      "version": "1",
+      "role": "llm",
+      "kind": "gguf",
+      "license": "Apache-2.0",
+      "tiers": [
+        "A",
+        "B"
+      ],
+      "languages": [
+        "*"
+      ],
+      "files": [
+        {
+          "path": "Qwen3-1.7B-Q4_K_M.gguf",
+          "url": "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf",
+          "sha256": "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
+          "size": 1107409472
+        }
+      ]
+    }
+  ]
+}

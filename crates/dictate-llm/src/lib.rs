@@ -31,7 +31,11 @@ pub struct GenOptions {
 
 impl Default for GenOptions {
     fn default() -> Self {
-        Self { max_tokens: 1024, temperature: 0.2, grammar: None }
+        Self {
+            max_tokens: 1024,
+            temperature: 0.2,
+            grammar: None,
+        }
     }
 }
 

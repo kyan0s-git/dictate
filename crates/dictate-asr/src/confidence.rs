@@ -10,7 +10,10 @@ use dictate_align::{align_words, AlignOp};
 use dictate_core::Word;
 
 fn norm(s: &str) -> String {
-    s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase()
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect::<String>()
+        .to_lowercase()
 }
 
 fn time_close(a: &Word, b: &Word, tol_ms: u64) -> bool {
@@ -23,7 +26,9 @@ pub fn agreement(primary: &mut [Word], other: &[Word]) {
     if other.is_empty() {
         return;
     }
-    let ops = align_words(primary, other, |a, b| norm(&a.text) == norm(&b.text) && time_close(a, b, 1500));
+    let ops = align_words(primary, other, |a, b| {
+        norm(&a.text) == norm(&b.text) && time_close(a, b, 1500)
+    });
     for op in ops {
         match op {
             AlignOp::Match(i, _) => primary[i].confidence = primary[i].confidence.max(0.9),
@@ -48,7 +53,11 @@ pub fn rover(a: &[Word], b: &[Word], insert_threshold: f32) -> Vec<Word> {
                 out.push(w);
             }
             AlignOp::Substitute(i, j) => {
-                let mut w = if b[j].confidence > a[i].confidence { b[j].clone() } else { a[i].clone() };
+                let mut w = if b[j].confidence > a[i].confidence {
+                    b[j].clone()
+                } else {
+                    a[i].clone()
+                };
                 w.confidence = w.confidence.min(0.6);
                 out.push(w);
             }
@@ -66,7 +75,10 @@ mod tests {
     use super::*;
 
     fn ws(t: &str, c: f32) -> Vec<Word> {
-        t.split_whitespace().enumerate().map(|(i, w)| Word::new(w, i as u64 * 300, i as u64 * 300 + 250, c)).collect()
+        t.split_whitespace()
+            .enumerate()
+            .map(|(i, w)| Word::new(w, i as u64 * 300, i as u64 * 300 + 250, c))
+            .collect()
     }
 
     #[test]
@@ -78,9 +90,18 @@ mod tests {
 
     #[test]
     fn rover_prefers_confident_words() {
-        let a = vec![Word::new("the", 0, 100, 0.9), Word::new("sell", 100, 200, 0.4)];
-        let b = vec![Word::new("the", 0, 100, 0.9), Word::new("cell", 100, 200, 0.8)];
+        let a = vec![
+            Word::new("the", 0, 100, 0.9),
+            Word::new("sell", 100, 200, 0.4),
+        ];
+        let b = vec![
+            Word::new("the", 0, 100, 0.9),
+            Word::new("cell", 100, 200, 0.8),
+        ];
         let m = rover(&a, &b, 0.5);
-        assert_eq!(m.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), vec!["the", "cell"]);
+        assert_eq!(
+            m.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(),
+            vec!["the", "cell"]
+        );
     }
 }

@@ -13,7 +13,8 @@ pub fn encode(interleaved: &[i16], channels: u8, rate: u32) -> Result<Vec<u8>> {
     use flacenc::error::Verify;
     let ch = usize::from(channels.max(1));
     let frames = interleaved.len() / ch;
-    let frames_u32 = u32::try_from(frames).map_err(|_| DictateError::Internal("chunk too long".into()))?;
+    let frames_u32 =
+        u32::try_from(frames).map_err(|_| DictateError::Internal("chunk too long".into()))?;
     let mut out = frames_u32.to_le_bytes().to_vec();
     if frames == 0 {
         return Ok(out);
@@ -25,11 +26,18 @@ pub fn encode(interleaved: &[i16], channels: u8, rate: u32) -> Result<Vec<u8>> {
     let config = flacenc::config::Encoder::default()
         .into_verified()
         .map_err(|e| DictateError::Internal(format!("flac config: {e:?}")))?;
-    let source = flacenc::source::MemSource::from_samples(&samples, usize::from(channels), 16, rate as usize);
+    let source = flacenc::source::MemSource::from_samples(
+        &samples,
+        usize::from(channels),
+        16,
+        rate as usize,
+    );
     let stream = flacenc::encode_with_fixed_block_size(&config, source, BLOCK)
         .map_err(|e| DictateError::Internal(format!("flac encode: {e:?}")))?;
     let mut sink = flacenc::bitsink::ByteSink::new();
-    stream.write(&mut sink).map_err(|e| DictateError::Internal(format!("flac write: {e:?}")))?;
+    stream
+        .write(&mut sink)
+        .map_err(|e| DictateError::Internal(format!("flac write: {e:?}")))?;
     out.extend_from_slice(sink.as_slice());
     Ok(out)
 }
@@ -53,7 +61,9 @@ pub fn decode(payload: &[u8]) -> Result<Vec<i16>> {
         out.push(s.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16);
     }
     if out.len() < frames * ch {
-        return Err(DictateError::Storage("flac payload shorter than declared".into()));
+        return Err(DictateError::Storage(
+            "flac payload shorter than declared".into(),
+        ));
     }
     out.truncate(frames * ch);
     Ok(out)
@@ -65,7 +75,9 @@ mod tests {
 
     #[test]
     fn lossless_roundtrip() -> Result<()> {
-        let x: Vec<i16> = (0..32_000).map(|i| ((i as f32 * 0.05).sin() * 8000.0) as i16).collect();
+        let x: Vec<i16> = (0..32_000)
+            .map(|i| ((i as f32 * 0.05).sin() * 8000.0) as i16)
+            .collect();
         let enc = encode(&x, 2, 16_000)?;
         assert!(enc.len() < x.len() * 2, "flac should compress a sine");
         assert_eq!(decode(&enc)?, x);

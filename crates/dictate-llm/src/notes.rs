@@ -132,10 +132,16 @@ pub fn generate_notes(
     for (i, w) in wins.iter().enumerate() {
         let block = prompts::render_segments(w, input.speaker_name);
         let user = prompts::map_prompt(input.template, &block);
-        let opts = GenOptions { max_tokens: 900, temperature: 0.1, grammar: Some(grammar.clone()) };
+        let opts = GenOptions {
+            max_tokens: 900,
+            temperature: 0.1,
+            grammar: Some(grammar.clone()),
+        };
         let out = llm.generate(prompts::SYSTEM, &user, &opts)?;
-        let json = extract_json(&out).ok_or_else(|| DictateError::Inference("model output had no JSON".into()))?;
-        let parsed: MapOut = serde_json::from_str(json).map_err(|e| DictateError::Inference(format!("bad JSON from model: {e}")))?;
+        let json = extract_json(&out)
+            .ok_or_else(|| DictateError::Inference("model output had no JSON".into()))?;
+        let parsed: MapOut = serde_json::from_str(json)
+            .map_err(|e| DictateError::Inference(format!("bad JSON from model: {e}")))?;
         let valid_ids: std::collections::HashSet<u32> = w.iter().map(|s| s.id).collect();
         raw.extend(parsed.items.into_iter().map(|mut it| {
             it.cite.retain(|c| valid_ids.contains(c));
@@ -156,8 +162,16 @@ pub fn generate_notes(
     let (summary, title) = if merged.is_empty() {
         (String::from("No notable content was found."), None)
     } else {
-        let opts = GenOptions { max_tokens: 300, temperature: 0.2, grammar: Some(prompts::SUMMARY_GRAMMAR.into()) };
-        let out = llm.generate(prompts::SYSTEM, &prompts::summary_prompt(input.template, &merged), &opts)?;
+        let opts = GenOptions {
+            max_tokens: 300,
+            temperature: 0.2,
+            grammar: Some(prompts::SUMMARY_GRAMMAR.into()),
+        };
+        let out = llm.generate(
+            prompts::SYSTEM,
+            &prompts::summary_prompt(input.template, &merged),
+            &opts,
+        )?;
         match extract_json(&out).and_then(|j| serde_json::from_str::<SummaryOut>(j).ok()) {
             Some(s) => (s.summary, s.title),
             None => (out.trim().to_string(), None),
@@ -174,12 +188,20 @@ pub fn generate_notes(
     })
 }
 
-fn reduce(template: &Template, raw: Vec<MapItem>, seg_text: &HashMap<u32, String>) -> (Vec<NoteSection>, usize) {
+fn reduce(
+    template: &Template,
+    raw: Vec<MapItem>,
+    seg_text: &HashMap<u32, String>,
+) -> (Vec<NoteSection>, usize) {
     let mut dropped = 0;
     let mut sections: Vec<NoteSection> = template
         .sections
         .iter()
-        .map(|s| NoteSection { key: s.key.clone(), title: s.title.clone(), items: Vec::new() })
+        .map(|s| NoteSection {
+            key: s.key.clone(),
+            title: s.title.clone(),
+            items: Vec::new(),
+        })
         .collect();
     for it in raw {
         let Some(sec) = sections.iter_mut().find(|s| s.key == it.section) else {
@@ -190,7 +212,13 @@ fn reduce(template: &Template, raw: Vec<MapItem>, seg_text: &HashMap<u32, String
         if text.is_empty() {
             continue;
         }
-        let cited: String = it.cite.iter().filter_map(|c| seg_text.get(c)).cloned().collect::<Vec<_>>().join(" ");
+        let cited: String = it
+            .cite
+            .iter()
+            .filter_map(|c| seg_text.get(c))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ");
         let g = grounding::check(&text, &cited, 0.5);
         if it.cite.is_empty() || (!g.entities_ok && g.support < 0.25) {
             dropped += 1; // clearly unsupported: drop
@@ -198,7 +226,11 @@ fn reduce(template: &Template, raw: Vec<MapItem>, seg_text: &HashMap<u32, String
         }
         // De-duplicate near-identical items across windows.
         let cw = content_words(&text);
-        if let Some(existing) = sec.items.iter_mut().find(|e| jaccard(&content_words(&e.text), &cw) >= 0.6) {
+        if let Some(existing) = sec
+            .items
+            .iter_mut()
+            .find(|e| jaccard(&content_words(&e.text), &cw) >= 0.6)
+        {
             for c in it.cite {
                 if !existing.citations.contains(&c) {
                     existing.citations.push(c);
@@ -206,7 +238,11 @@ fn reduce(template: &Template, raw: Vec<MapItem>, seg_text: &HashMap<u32, String
             }
             continue;
         }
-        sec.items.push(NoteItem { text, citations: it.cite, verified: g.verified });
+        sec.items.push(NoteItem {
+            text,
+            citations: it.cite,
+            verified: g.verified,
+        });
     }
     for s in &mut sections {
         for i in &mut s.items {
@@ -232,7 +268,11 @@ impl NoteDoc {
                     .and_then(|c| seg_start_ms(*c))
                     .map(|ms| format!(" _({:02}:{:02})_", ms / 60_000, (ms / 1000) % 60))
                     .unwrap_or_default();
-                let flag = if it.verified { "" } else { " ⚠︎ unverified" };
+                let flag = if it.verified {
+                    ""
+                } else {
+                    " ⚠︎ unverified"
+                };
                 md.push_str(&format!("- {}{ts}{flag}\n", it.text));
             }
             md.push('\n');
@@ -259,18 +299,34 @@ mod tests {
             4096
         }
         fn generate(&mut self, _s: &str, _u: &str, _o: &GenOptions) -> Result<String> {
-            Ok(if self.responses.is_empty() { String::new() } else { self.responses.remove(0) })
+            Ok(if self.responses.is_empty() {
+                String::new()
+            } else {
+                self.responses.remove(0)
+            })
         }
     }
 
     fn seg(id: u32, text: &str) -> Segment {
-        let words = text.split_whitespace().map(|w| Word::new(w, 0, 1, 0.9)).collect();
-        Segment { id, speaker: Some(SpeakerId(1)), start_ms: u64::from(id) * 1000, end_ms: u64::from(id) * 1000 + 900, words }
+        let words = text
+            .split_whitespace()
+            .map(|w| Word::new(w, 0, 1, 0.9))
+            .collect();
+        Segment {
+            id,
+            speaker: Some(SpeakerId(1)),
+            start_ms: u64::from(id) * 1000,
+            end_ms: u64::from(id) * 1000 + 900,
+            words,
+        }
     }
 
     #[test]
     fn map_reduce_with_grounding() -> Result<()> {
-        let segs = vec![seg(0, "We agreed to ship the beta on Friday."), seg(1, "Maria will update the onboarding docs.")];
+        let segs = vec![
+            seg(0, "We agreed to ship the beta on Friday."),
+            seg(1, "Maria will update the onboarding docs."),
+        ];
         let mut llm = FakeLlm {
             responses: vec![
                 r#"Sure! {"items":[
@@ -287,11 +343,29 @@ mod tests {
         };
         let t = Template::builtin("meeting").ok_or_else(|| DictateError::NotFound("t".into()))?;
         let names = |_: Option<u32>| "Speaker".to_string();
-        let doc = generate_notes(&mut llm, &NotesInput { segments: &segs, template: &t, speaker_name: &names }, |_, _| {})?;
-        let decisions = &doc.sections.iter().find(|s| s.key == "decisions").map(|s| s.items.clone()).unwrap_or_default();
+        let doc = generate_notes(
+            &mut llm,
+            &NotesInput {
+                segments: &segs,
+                template: &t,
+                speaker_name: &names,
+            },
+            |_, _| {},
+        )?;
+        let decisions = &doc
+            .sections
+            .iter()
+            .find(|s| s.key == "decisions")
+            .map(|s| s.items.clone())
+            .unwrap_or_default();
         assert_eq!(decisions.len(), 1, "duplicates merged");
         assert!(decisions[0].verified);
-        let actions = doc.sections.iter().find(|s| s.key == "actions").map(|s| s.items.clone()).unwrap_or_default();
+        let actions = doc
+            .sections
+            .iter()
+            .find(|s| s.key == "actions")
+            .map(|s| s.items.clone())
+            .unwrap_or_default();
         assert_eq!(actions.len(), 1, "invented item dropped");
         assert_eq!(doc.dropped_unsupported, 3);
         assert_eq!(doc.title.as_deref(), Some("Beta launch"));

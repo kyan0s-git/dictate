@@ -31,16 +31,25 @@ pub struct MemoryKeyStore {
 
 impl KeyStore for MemoryKeyStore {
     fn get(&self, name: &str) -> Result<Option<Key>> {
-        let g = self.inner.lock().map_err(|_| DictateError::Internal("keystore poisoned".into()))?;
+        let g = self
+            .inner
+            .lock()
+            .map_err(|_| DictateError::Internal("keystore poisoned".into()))?;
         Ok(g.get(name).cloned())
     }
     fn put(&self, name: &str, key: &Key) -> Result<()> {
-        let mut g = self.inner.lock().map_err(|_| DictateError::Internal("keystore poisoned".into()))?;
+        let mut g = self
+            .inner
+            .lock()
+            .map_err(|_| DictateError::Internal("keystore poisoned".into()))?;
         g.insert(name.to_string(), key.clone());
         Ok(())
     }
     fn delete(&self, name: &str) -> Result<()> {
-        let mut g = self.inner.lock().map_err(|_| DictateError::Internal("keystore poisoned".into()))?;
+        let mut g = self
+            .inner
+            .lock()
+            .map_err(|_| DictateError::Internal("keystore poisoned".into()))?;
         g.remove(name);
         Ok(())
     }
@@ -60,10 +69,13 @@ mod os {
 
     impl OsKeyStore {
         pub fn new(service: impl Into<String>) -> Self {
-            Self { service: service.into() }
+            Self {
+                service: service.into(),
+            }
         }
         fn entry(&self, name: &str) -> Result<keyring::Entry> {
-            keyring::Entry::new(&self.service, name).map_err(|e| DictateError::Crypto(format!("keystore: {e}")))
+            keyring::Entry::new(&self.service, name)
+                .map_err(|e| DictateError::Crypto(format!("keystore: {e}")))
         }
     }
 
@@ -71,9 +83,11 @@ mod os {
         fn get(&self, name: &str) -> Result<Option<Key>> {
             match self.entry(name)?.get_password() {
                 Ok(hexed) => {
-                    let bytes = hex::decode(hexed).map_err(|_| DictateError::Crypto("keystore entry corrupt".into()))?;
-                    let arr: [u8; 32] =
-                        bytes.try_into().map_err(|_| DictateError::Crypto("keystore entry wrong length".into()))?;
+                    let bytes = hex::decode(hexed)
+                        .map_err(|_| DictateError::Crypto("keystore entry corrupt".into()))?;
+                    let arr: [u8; 32] = bytes
+                        .try_into()
+                        .map_err(|_| DictateError::Crypto("keystore entry wrong length".into()))?;
                     Ok(Some(Key::from_bytes(arr)))
                 }
                 Err(keyring::Error::NoEntry) => Ok(None),

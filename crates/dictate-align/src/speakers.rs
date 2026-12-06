@@ -45,7 +45,11 @@ pub fn assign_speakers(words: &mut [Word], turns: &[SpeakerTurn]) {
             turns
                 .iter()
                 .map(|t| {
-                    let gap = if mid < t.start_ms { t.start_ms - mid } else { mid.saturating_sub(t.end_ms) };
+                    let gap = if mid < t.start_ms {
+                        t.start_ms - mid
+                    } else {
+                        mid.saturating_sub(t.end_ms)
+                    };
                     (gap, t.speaker)
                 })
                 .filter(|(g, _)| *g <= 1000)
@@ -68,7 +72,11 @@ pub struct SegmentationOptions {
 
 impl Default for SegmentationOptions {
     fn default() -> Self {
-        Self { max_pause_ms: 1200, soft_max_ms: 15_000, hard_max_ms: 30_000 }
+        Self {
+            max_pause_ms: 1200,
+            soft_max_ms: 15_000,
+            hard_max_ms: 30_000,
+        }
     }
 }
 
@@ -97,7 +105,8 @@ pub fn build_segments(words: Vec<Word>, opts: SegmentationOptions) -> Vec<Segmen
             let brk = w.speaker != first.speaker
                 || w.start_ms.saturating_sub(last.end_ms) > opts.max_pause_ms
                 || len > opts.hard_max_ms
-                || (ends_sentence(&last.text) && last.end_ms.saturating_sub(first.start_ms) > opts.soft_max_ms);
+                || (ends_sentence(&last.text)
+                    && last.end_ms.saturating_sub(first.start_ms) > opts.soft_max_ms);
             if brk {
                 flush(&mut cur, &mut out);
             }
@@ -113,7 +122,12 @@ mod tests {
     use super::*;
 
     fn turn(s: u64, e: u64, sp: u32) -> SpeakerTurn {
-        SpeakerTurn { start_ms: s, end_ms: e, speaker: SpeakerId(sp), confidence: 1.0 }
+        SpeakerTurn {
+            start_ms: s,
+            end_ms: e,
+            speaker: SpeakerId(sp),
+            confidence: 1.0,
+        }
     }
 
     #[test]
@@ -131,7 +145,11 @@ mod tests {
         assert!(words[1].overlap && !words[0].overlap);
         assert_eq!(words[2].speaker, Some(SpeakerId(2)));
         assert_eq!(words[3].speaker, None);
-        assert_eq!(words[4].speaker, Some(SpeakerId(2)), "nearest turn within 1 s");
+        assert_eq!(
+            words[4].speaker,
+            Some(SpeakerId(2)),
+            "nearest turn within 1 s"
+        );
     }
 
     #[test]

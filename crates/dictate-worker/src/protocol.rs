@@ -12,8 +12,17 @@ const MAX_MSG: u32 = 16 * 1024 * 1024;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
-    Hello { protocol: u32, data_dir: String, master_key_hex: String, tier: Tier, threads: usize, demo_mode: bool },
-    Finalize { session_id: SessionId },
+    Hello {
+        protocol: u32,
+        data_dir: String,
+        master_key_hex: String,
+        tier: Tier,
+        threads: usize,
+        demo_mode: bool,
+    },
+    Finalize {
+        session_id: SessionId,
+    },
     Ping,
     Shutdown,
 }
@@ -21,17 +30,37 @@ pub enum Request {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    Ready { protocol: u32 },
-    Progress { session_id: SessionId, stage: String, done: usize, total: usize },
-    StageDone { session_id: SessionId, stage: String, skipped: bool, note: Option<String> },
-    Finished { session_id: SessionId, ok: bool, error_code: Option<String> },
+    Ready {
+        protocol: u32,
+    },
+    Progress {
+        session_id: SessionId,
+        stage: String,
+        done: usize,
+        total: usize,
+    },
+    StageDone {
+        session_id: SessionId,
+        stage: String,
+        skipped: bool,
+        note: Option<String>,
+    },
+    Finished {
+        session_id: SessionId,
+        ok: bool,
+        error_code: Option<String>,
+    },
     Pong,
-    Error { code: String, message: String },
+    Error {
+        code: String,
+        message: String,
+    },
 }
 
 pub fn write_msg<W: Write, T: Serialize>(w: &mut W, msg: &T) -> Result<()> {
     let body = serde_json::to_vec(msg).map_err(|e| DictateError::Internal(e.to_string()))?;
-    let len = u32::try_from(body.len()).map_err(|_| DictateError::Internal("message too large".into()))?;
+    let len = u32::try_from(body.len())
+        .map_err(|_| DictateError::Internal("message too large".into()))?;
     w.write_all(&len.to_le_bytes())?;
     w.write_all(&body)?;
     w.flush()?;
@@ -52,7 +81,9 @@ pub fn read_msg<R: Read, T: DeserializeOwned>(r: &mut R) -> Result<Option<T>> {
     }
     let mut body = vec![0u8; len as usize];
     r.read_exact(&mut body)?;
-    serde_json::from_slice(&body).map(Some).map_err(|e| DictateError::Internal(format!("IPC decode: {e}")))
+    serde_json::from_slice(&body)
+        .map(Some)
+        .map_err(|e| DictateError::Internal(format!("IPC decode: {e}")))
 }
 
 #[cfg(test)]
@@ -62,7 +93,9 @@ mod tests {
     #[test]
     fn roundtrip() -> Result<()> {
         let mut buf = Vec::new();
-        let m = Request::Finalize { session_id: SessionId::new() };
+        let m = Request::Finalize {
+            session_id: SessionId::new(),
+        };
         write_msg(&mut buf, &m)?;
         write_msg(&mut buf, &Request::Ping)?;
         let mut r = &buf[..];

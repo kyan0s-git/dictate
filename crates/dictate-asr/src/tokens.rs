@@ -5,7 +5,13 @@ use dictate_core::Word;
 /// `tokens[i]` starts at `timestamps[i]` seconds (relative). A token starting
 /// with `▁` (SentencePiece) or a space (byte-level BPE) begins a new word.
 /// If the model gives no timestamps, words are spread evenly over `dur_s`.
-pub fn tokens_to_words(tokens: &[String], timestamps: Option<&[f32]>, dur_s: f32, offset_ms: u64, text_fallback: &str) -> Vec<Word> {
+pub fn tokens_to_words(
+    tokens: &[String],
+    timestamps: Option<&[f32]>,
+    dur_s: f32,
+    offset_ms: u64,
+    text_fallback: &str,
+) -> Vec<Word> {
     let ts = match timestamps {
         Some(t) if t.len() == tokens.len() && !tokens.is_empty() => t,
         _ => return spread_words(text_fallback, dur_s, offset_ms),
@@ -30,7 +36,11 @@ pub fn tokens_to_words(tokens: &[String], timestamps: Option<&[f32]>, dur_s: f32
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         let start = words[i].1.max(0.0);
-        let end = if i + 1 < n { words[i + 1].1 } else { dur_s.max(start + 0.05) };
+        let end = if i + 1 < n {
+            words[i + 1].1
+        } else {
+            dur_s.max(start + 0.05)
+        };
         let end = end.max(start + 0.02);
         out.push(Word::new(
             words[i].0.clone(),
@@ -67,9 +77,15 @@ mod tests {
 
     #[test]
     fn sentencepiece_tokens() {
-        let toks: Vec<String> = ["▁Hel", "lo", "▁world", "."].iter().map(|s| s.to_string()).collect();
+        let toks: Vec<String> = ["▁Hel", "lo", "▁world", "."]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let w = tokens_to_words(&toks, Some(&[0.0, 0.2, 0.5, 0.9]), 1.0, 1000, "");
-        assert_eq!(w.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), vec!["Hello", "world."]);
+        assert_eq!(
+            w.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(),
+            vec!["Hello", "world."]
+        );
         assert_eq!((w[0].start_ms, w[0].end_ms), (1000, 1500));
         assert_eq!(w[1].start_ms, 1500);
     }

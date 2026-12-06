@@ -73,29 +73,83 @@ fn lower(s: &str) -> String {
 
 fn is_action(s: &str) -> bool {
     let l = lower(s);
-    ["i'll ", "i will ", "we'll ", "we will ", "can you ", "could you ", "please ", "make sure ", "action item", "follow up", "by friday", "by monday", "by tomorrow", "by next week", "due ", "deadline", "assignment", "homework", "read chapter"]
-        .iter()
-        .any(|p| l.contains(p))
+    [
+        "i'll ",
+        "i will ",
+        "we'll ",
+        "we will ",
+        "can you ",
+        "could you ",
+        "please ",
+        "make sure ",
+        "action item",
+        "follow up",
+        "by friday",
+        "by monday",
+        "by tomorrow",
+        "by next week",
+        "due ",
+        "deadline",
+        "assignment",
+        "homework",
+        "read chapter",
+    ]
+    .iter()
+    .any(|p| l.contains(p))
 }
 
 fn is_decision(s: &str) -> bool {
     let l = lower(s);
-    ["we decided", "we agreed", "agreed to", "let's go with", "decision is", "we'll go with", "final answer", "approved"].iter().any(|p| l.contains(p))
+    [
+        "we decided",
+        "we agreed",
+        "agreed to",
+        "let's go with",
+        "decision is",
+        "we'll go with",
+        "final answer",
+        "approved",
+    ]
+    .iter()
+    .any(|p| l.contains(p))
 }
 
 fn is_definition(s: &str) -> bool {
     let l = lower(s);
-    [" is defined as ", " refers to ", " means ", " is called ", " are called ", " stands for "].iter().any(|p| l.contains(p))
+    [
+        " is defined as ",
+        " refers to ",
+        " means ",
+        " is called ",
+        " are called ",
+        " stands for ",
+    ]
+    .iter()
+    .any(|p| l.contains(p))
 }
 
 fn is_exam(s: &str) -> bool {
     let l = lower(s);
-    ["on the exam", "on the test", "will be tested", "important to remember", "make sure you know", "key point", "remember that"].iter().any(|p| l.contains(p))
+    [
+        "on the exam",
+        "on the test",
+        "will be tested",
+        "important to remember",
+        "make sure you know",
+        "key point",
+        "remember that",
+    ]
+    .iter()
+    .any(|p| l.contains(p))
 }
 
 fn is_risk(s: &str) -> bool {
     let l = lower(s);
-    ["risk", "blocker", "blocked", "concern", "worried", "problem", "issue", "hazard", "unsafe"].iter().any(|p| l.contains(p))
+    [
+        "risk", "blocker", "blocked", "concern", "worried", "problem", "issue", "hazard", "unsafe",
+    ]
+    .iter()
+    .any(|p| l.contains(p))
 }
 
 pub fn notes(segments: &[Segment], template: &Template, top_k: usize) -> NoteDoc {
@@ -108,8 +162,18 @@ pub fn notes(segments: &[Segment], template: &Template, top_k: usize) -> NoteDoc
     let mut top: Vec<usize> = order.iter().copied().take(top_k).collect();
     top.sort_unstable();
 
-    let item = |i: usize| NoteItem { text: sents[i].text.clone(), citations: vec![sents[i].seg], verified: true };
-    let pick = |f: &dyn Fn(&str) -> bool| -> Vec<NoteItem> { (0..sents.len()).filter(|&i| f(&sents[i].text)).take(top_k).map(item).collect() };
+    let item = |i: usize| NoteItem {
+        text: sents[i].text.clone(),
+        citations: vec![sents[i].seg],
+        verified: true,
+    };
+    let pick = |f: &dyn Fn(&str) -> bool| -> Vec<NoteItem> {
+        (0..sents.len())
+            .filter(|&i| f(&sents[i].text))
+            .take(top_k)
+            .map(item)
+            .collect()
+    };
 
     let mut sections = Vec::new();
     for spec in &template.sections {
@@ -120,19 +184,33 @@ pub fn notes(segments: &[Segment], template: &Template, top_k: usize) -> NoteDoc
             "exam" => pick(&is_exam),
             "risks" | "blockers" | "concerns" | "objections" => pick(&is_risk),
             "questions" => pick(&|s: &str| s.trim_end().ends_with('?')),
-            "key_points" | "findings" | "updates" | "needs" => top.iter().map(|&i| item(i)).collect(),
+            "key_points" | "findings" | "updates" | "needs" => {
+                top.iter().map(|&i| item(i)).collect()
+            }
             _ => Vec::new(),
         };
-        sections.push(NoteSection { key: spec.key.clone(), title: spec.title.clone(), items });
+        sections.push(NoteSection {
+            key: spec.key.clone(),
+            title: spec.title.clone(),
+            items,
+        });
     }
     let summary = order.iter().take(3).copied().collect::<Vec<_>>();
     let mut summary_idx = summary;
     summary_idx.sort_unstable();
-    let summary = summary_idx.iter().map(|&i| sents[i].text.as_str()).collect::<Vec<_>>().join(" ");
+    let summary = summary_idx
+        .iter()
+        .map(|&i| sents[i].text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
     NoteDoc {
         template: template.id.clone(),
         title: keywords(segments, 3).first().map(|k| capitalize(k)),
-        summary: if summary.is_empty() { "No notable content was found.".into() } else { summary },
+        summary: if summary.is_empty() {
+            "No notable content was found.".into()
+        } else {
+            summary
+        },
         sections,
         generator: "extractive".into(),
         dropped_unsupported: 0,
@@ -141,7 +219,9 @@ pub fn notes(segments: &[Segment], template: &Template, top_k: usize) -> NoteDoc
 
 fn capitalize(s: &str) -> String {
     let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
 }
 
 /// Top keywords by TF-IDF mass across segments.
@@ -167,10 +247,21 @@ pub fn flashcards(segments: &[Segment]) -> Vec<(String, String, u32)> {
             if let Some(pos) = l.find(pat) {
                 let term = s.text[..pos].trim();
                 let term = term.rsplit([',', ';']).next().unwrap_or(term).trim();
-                let term = term.strip_prefix("So ").or_else(|| term.strip_prefix("so ")).unwrap_or(term);
+                let term = term
+                    .strip_prefix("So ")
+                    .or_else(|| term.strip_prefix("so "))
+                    .unwrap_or(term);
                 let def = s.text[pos + pat.len()..].trim().trim_end_matches('.');
                 if !term.is_empty() && term.split_whitespace().count() <= 5 && !def.is_empty() {
-                    out.push((format!("What {} {}?", if pat.contains("stands") { "does" } else { "is" }, term.trim()), def.to_string(), s.seg));
+                    out.push((
+                        format!(
+                            "What {} {}?",
+                            if pat.contains("stands") { "does" } else { "is" },
+                            term.trim()
+                        ),
+                        def.to_string(),
+                        s.seg,
+                    ));
                 }
                 break;
             }
@@ -185,7 +276,16 @@ mod tests {
     use dictate_core::transcript::Word;
 
     fn seg(id: u32, text: &str) -> Segment {
-        Segment { id, speaker: None, start_ms: 0, end_ms: 1, words: text.split_whitespace().map(|w| Word::new(w, 0, 1, 0.9)).collect() }
+        Segment {
+            id,
+            speaker: None,
+            start_ms: 0,
+            end_ms: 1,
+            words: text
+                .split_whitespace()
+                .map(|w| Word::new(w, 0, 1, 0.9))
+                .collect(),
+        }
     }
 
     #[test]
@@ -196,9 +296,19 @@ mod tests {
             seg(2, "This will be on the exam, so remember the light reactions."),
             seg(3, "Please read chapter four by Friday. Any questions about chlorophyll?"),
         ];
-        let t = Template::builtin("lecture").unwrap_or_else(|| Template { id: "x".into(), name: "x".into(), sections: vec![] });
+        let t = Template::builtin("lecture").unwrap_or_else(|| Template {
+            id: "x".into(),
+            name: "x".into(),
+            sections: vec![],
+        });
         let doc = notes(&segs, &t, 3);
-        let get = |k: &str| doc.sections.iter().find(|s| s.key == k).map(|s| s.items.len()).unwrap_or(0);
+        let get = |k: &str| {
+            doc.sections
+                .iter()
+                .find(|s| s.key == k)
+                .map(|s| s.items.len())
+                .unwrap_or(0)
+        };
         assert_eq!(get("concepts"), 1);
         assert_eq!(get("exam"), 1);
         assert_eq!(get("actions"), 1);

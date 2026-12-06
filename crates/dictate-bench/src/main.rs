@@ -12,7 +12,10 @@ fn main() {
             let p = hardware::probe(false);
             serde_json::json!({ "profile": p, "tier": format!("{:?}", p.tier()) })
         }
-        Some("wer") if args.len() == 4 => match (std::fs::read_to_string(&args[2]), std::fs::read_to_string(&args[3])) {
+        Some("wer") if args.len() == 4 => match (
+            std::fs::read_to_string(&args[2]),
+            std::fs::read_to_string(&args[3]),
+        ) {
             (Ok(r), Ok(h)) => {
                 let s = wer::score(&r, &h);
                 serde_json::json!({ "wer": s.wer(), "stats": s })
@@ -20,7 +23,11 @@ fn main() {
             _ => fail("could not read input files"),
         },
         Some("der") if args.len() == 4 => {
-            let load = |p: &str| std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str::<Vec<dictate_align::SpeakerTurn>>(&s).ok());
+            let load = |p: &str| {
+                std::fs::read_to_string(p)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Vec<dictate_align::SpeakerTurn>>(&s).ok())
+            };
             match (load(&args[2]), load(&args[3])) {
                 (Some(r), Some(h)) => {
                     let s = der::score(&r, &h, 10, 0);

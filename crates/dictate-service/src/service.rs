@@ -1,0 +1,293 @@
+//! The open library: store + paths + master key, with launch-time recovery
+//! and retention (SPEC §4.4, §7.5).
+
+use dictate_audio::spool;
+use dictate_core::{
+    DictateError, Result, SessionId, SessionState, TranscriptDoc, TranscriptKind, Transition,
+};
+use dictate_crypto::Key;
+use dictate_store::{now_ms, JobRow, SessionRow, Store, StoredNote};
+use dictate_worker::paths::{exists, AppPaths};
+use serde::Serialize;
+use std::sync::{Mutex, MutexGuard};
+
+pub struct Service {
+    pub paths: AppPaths,
+    master: Key,
+    store: Mutex<Store>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionDetail {
+    pub session: SessionRow,
+    pub transcript_kind: Option<TranscriptKind>,
+    pub transcript: Option<TranscriptDoc>,
+    pub note: Option<StoredNote>,
+    pub speakers: Vec<(u32, String)>,
+    pub jobs: Vec<JobRow>,
+    pub markers: Vec<(u64, String)>,
+    pub template: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct LaunchReport {
+    /// Sessions that need (re-)finalisation, oldest first.
+    pub to_finalize: Vec<SessionId>,
+    pub recovered_recordings: usize,
+    pub quarantined_chunks: usize,
+    pub expired_deleted: usize,
+    pub audio_purged: usize,
+}
+
+impl Service {
+    pub fn open(paths: AppPaths, master: Key) -> Result<Self> {
+        paths.ensure()?;
+        let store = Store::open(&paths.db(), master.clone())?;
+        if !store.integrity_check()? {
+            return Err(DictateError::Storage(
+                "library failed its integrity check; restore from a backup".into(),
+            ));
+        }
+        store.ensure_default_workspace()?;
+        Ok(Self {
+            paths,
+            master,
+            store: Mutex::new(store),
+        })
+    }
+
+    pub fn master(&self) -> &Key {
+        &self.master
+    }
+
+    pub fn store(&self) -> Result<MutexGuard<'_, Store>> {
+        self.store
+            .lock()
+            .map_err(|_| DictateError::Internal("store lock poisoned".into()))
+    }
+
+    /// Launch-time recovery (SPEC §4.4): any session left mid-recording is
+    /// moved to Recovering, its spool is scanned (bad chunks quarantined), and
+    /// it is queued for finalisation, as are sessions whose finalisation was
+    /// interrupted. Then retention runs.
+    pub fn on_launch(&self) -> Result<LaunchReport> {
+        let mut rep = LaunchReport::default();
+        {
+            let mut store = self.store()?;
+            for s in store.sessions_needing_recovery()? {
+                if matches!(s.state, SessionState::Recording | SessionState::Paused) {
+                    store.transition(
+                        s.id,
+                        Transition::CrashDetected,
+                        serde_json::json!({ "at": now_ms() }),
+                    )?;
+                    store.audit("system", "session.recovered", &s.id.to_string())?;
+                    rep.recovered_recordings += 1;
+                }
+                let sp = self.paths.spool(s.id);
+                if exists(&sp) {
+                    let key = store.session_key(s.id)?;
+                    match spool::recover(&sp, &key) {
+                        Ok(r) => rep.quarantined_chunks += r.quarantined.len(),
+                        Err(e) => tracing::error!(code = %e.code(), "spool recovery failed"),
+                    }
+                }
+                rep.to_finalize.push(s.id);
+            }
+        }
+        rep.expired_deleted = self.retention_sweep()?;
+        rep.audio_purged = self.audio_retention_sweep()?;
+        Ok(rep)
+    }
+
+    /// Delete sessions past their retention date.
+    pub fn retention_sweep(&self) -> Result<usize> {
+        let ids = self.store()?.expired_sessions(now_ms())?;
+        for id in &ids {
+            self.delete_session(*id)?;
+        }
+        Ok(ids.len())
+    }
+
+    /// Delete audio (keep text) for sessions older than their workspace's
+    /// audio retention.
+    pub fn audio_retention_sweep(&self) -> Result<usize> {
+        let store = self.store()?;
+        let now = now_ms();
+        let mut n = 0;
+        for ws in store.workspaces()? {
+            let Some(days) = ws.policy.audio_retention_days else {
+                continue;
+            };
+            let cutoff = now - i64::from(days) * 86_400_000;
+            for s in store.list_sessions(Some(&ws.id))? {
+                if s.state != SessionState::Ready || s.ended_at.unwrap_or(s.created_at) > cutoff {
+                    continue;
+                }
+                let files: Vec<_> = self
+                    .paths
+                    .session_files(s.id)
+                    .into_iter()
+                    .filter(|p| !p.to_string_lossy().ends_with(".spool"))
+                    .collect();
+                if files.is_empty() {
+                    continue;
+                }
+                for f in files {
+                    std::fs::remove_file(f)?;
+                }
+                store.audit("system", "session.audio_purged", &s.id.to_string())?;
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    /// Crypto-shred a session: destroy its key, rows and audio files.
+    pub fn delete_session(&self, id: SessionId) -> Result<()> {
+        self.store()?.delete_session(id)?;
+        for f in self.paths.session_files(id) {
+            if let Err(e) = std::fs::remove_file(&f) {
+                tracing::warn!(error = %e, "could not remove session file (already unreadable)");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn detail(&self, id: SessionId) -> Result<SessionDetail> {
+        let store = self.store()?;
+        let session = store.session(id)?;
+        let (transcript_kind, transcript) = match store.latest_transcript(id)? {
+            Some((k, d)) => (Some(k), Some(d)),
+            None => (None, None),
+        };
+        Ok(SessionDetail {
+            session,
+            transcript_kind,
+            transcript,
+            note: store.latest_note(id)?,
+            speakers: store.speaker_names(id)?,
+            jobs: store.jobs(id)?,
+            markers: store.markers(id)?,
+            template: store.setting(&format!("template:{id}"))?,
+        })
+    }
+
+    /// Decrypted session audio for playback: 16 kHz mono i16 (channels mixed).
+    pub fn playback_pcm(&self, id: SessionId) -> Result<Vec<i16>> {
+        let key = self.store()?.session_key(id)?;
+        let chans = dictate_worker::pipeline::load_audio(&self.paths, &key, id)?;
+        let len = chans.iter().map(Vec::len).max().unwrap_or(0);
+        let mut out = vec![0i16; len];
+        let n = chans.len().max(1) as f32;
+        for (i, o) in out.iter_mut().enumerate() {
+            let s: f32 = chans
+                .iter()
+                .map(|c| c.get(i).copied().unwrap_or(0.0))
+                .sum::<f32>()
+                / n;
+            *o = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+        }
+        Ok(out)
+    }
+
+    /// Playback as an in-memory WAV (served to the webview from memory only;
+    /// never written to disk in the clear).
+    pub fn playback_wav(&self, id: SessionId) -> Result<Vec<u8>> {
+        Ok(wav_bytes(&self.playback_pcm(id)?, 16_000))
+    }
+
+    /// Encrypted backup of the database (SQLCipher online backup).
+    pub fn backup(&self) -> Result<std::path::PathBuf> {
+        let ts = now_ms();
+        let path = self.paths.backups_dir().join(format!("dictate-{ts}.db"));
+        self.store()?.backup_to(&path)?;
+        self.store()?
+            .audit("user", "library.backup", &path.to_string_lossy())?;
+        Ok(path)
+    }
+}
+
+pub fn wav_bytes(pcm: &[i16], rate: u32) -> Vec<u8> {
+    let data_len = (pcm.len() * 2) as u32;
+    let mut v = Vec::with_capacity(44 + pcm.len() * 2);
+    v.extend_from_slice(b"RIFF");
+    v.extend_from_slice(&(36 + data_len).to_le_bytes());
+    v.extend_from_slice(b"WAVEfmt ");
+    v.extend_from_slice(&16u32.to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes());
+    v.extend_from_slice(&rate.to_le_bytes());
+    v.extend_from_slice(&(rate * 2).to_le_bytes());
+    v.extend_from_slice(&2u16.to_le_bytes());
+    v.extend_from_slice(&16u16.to_le_bytes());
+    v.extend_from_slice(b"data");
+    v.extend_from_slice(&data_len.to_le_bytes());
+    for s in pcm {
+        v.extend_from_slice(&s.to_le_bytes());
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dictate_audio::spool::{SpoolWriter, SyncPolicy};
+    use dictate_core::SessionSource;
+    use dictate_store::Policy;
+
+    #[test]
+    fn launch_recovers_interrupted_recording_and_applies_retention() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let paths = AppPaths::new(d.path());
+        let master = Key::generate();
+        let id;
+        let old;
+        {
+            let svc = Service::open(paths.clone(), master.clone())?;
+            let mut st = svc.store()?;
+            let ws = st.ensure_default_workspace()?;
+            let s = st.create_session(&ws.id, "Crashy", SessionSource::Mic)?;
+            st.transition(s.id, Transition::Start, serde_json::json!({}))?;
+            let key = st.session_key(s.id)?;
+            let mut w = SpoolWriter::create(
+                &paths.spool(s.id),
+                &key,
+                *s.id.0.as_bytes(),
+                1,
+                16_000,
+                SyncPolicy::EveryChunk,
+            )?;
+            w.write(&vec![100i16; 48_000])?;
+            drop(w);
+            id = s.id;
+            st.add_marker(id, 1500, "important")?;
+
+            let ws2 = st.create_workspace(
+                "Clinic",
+                "project",
+                &Policy {
+                    session_retention_days: Some(0),
+                    ..Default::default()
+                },
+            )?;
+            let o = st.create_session(&ws2.id, "Expired", SessionSource::Import)?;
+            old = o.id;
+        }
+        let svc = Service::open(paths.clone(), master)?;
+        let rep = svc.on_launch()?;
+        assert_eq!(rep.to_finalize, vec![id]);
+        assert_eq!(rep.recovered_recordings, 1);
+        assert_eq!(rep.expired_deleted, 1);
+        assert!(svc.store()?.session(old).is_err());
+        let det = svc.detail(id)?;
+        assert_eq!(det.session.state, SessionState::Recovering);
+        assert_eq!(det.markers, vec![(1500, "important".to_string())]);
+        let wav = svc.playback_wav(id)?;
+        assert_eq!(&wav[..4], b"RIFF");
+        assert!(wav.len() > 90_000);
+        svc.delete_session(id)?;
+        assert!(paths.session_files(id).is_empty());
+        Ok(())
+    }
+}

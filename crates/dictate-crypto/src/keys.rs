@@ -45,7 +45,10 @@ impl Key {
 
     /// Derive a purpose-bound subkey (e.g. "db", "blob").
     pub fn derive(&self, purpose: &str) -> Key {
-        Key(blake3::derive_key(&format!("dictate subkey v1 {purpose}"), &self.0))
+        Key(blake3::derive_key(
+            &format!("dictate subkey v1 {purpose}"),
+            &self.0,
+        ))
     }
 
     /// Wrap `inner` under this key (XChaCha20-Poly1305, random nonce).
@@ -54,15 +57,30 @@ impl Key {
         let mut nonce = [0u8; 24];
         rand::rngs::OsRng.fill_bytes(&mut nonce);
         let ct = cipher
-            .encrypt(XNonce::from_slice(&nonce), Payload { msg: &inner.0, aad: b"dictate wrap v1" })
+            .encrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: &inner.0,
+                    aad: b"dictate wrap v1",
+                },
+            )
             .map_err(|_| DictateError::Crypto("wrap failed".into()))?;
-        Ok(WrappedKey { nonce, ciphertext: ct })
+        Ok(WrappedKey {
+            nonce,
+            ciphertext: ct,
+        })
     }
 
     pub fn unwrap_key(&self, w: &WrappedKey) -> Result<Key> {
         let cipher = XChaCha20Poly1305::new(self.0.as_ref().into());
         let mut pt = cipher
-            .decrypt(XNonce::from_slice(&w.nonce), Payload { msg: &w.ciphertext, aad: b"dictate wrap v1" })
+            .decrypt(
+                XNonce::from_slice(&w.nonce),
+                Payload {
+                    msg: &w.ciphertext,
+                    aad: b"dictate wrap v1",
+                },
+            )
             .map_err(|_| DictateError::Crypto("unwrap failed: wrong key or corrupted".into()))?;
         if pt.len() != 32 {
             pt.zeroize();
@@ -81,7 +99,13 @@ impl Key {
         let mut nonce = [0u8; 24];
         rand::rngs::OsRng.fill_bytes(&mut nonce);
         let ct = cipher
-            .encrypt(XNonce::from_slice(&nonce), Payload { msg: plaintext, aad })
+            .encrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: plaintext,
+                    aad,
+                },
+            )
             .map_err(|_| DictateError::Crypto("seal failed".into()))?;
         let mut out = Vec::with_capacity(24 + ct.len());
         out.extend_from_slice(&nonce);
@@ -95,14 +119,21 @@ impl Key {
         }
         let cipher = XChaCha20Poly1305::new(self.0.as_ref().into());
         cipher
-            .decrypt(XNonce::from_slice(&sealed[..24]), Payload { msg: &sealed[24..], aad })
+            .decrypt(
+                XNonce::from_slice(&sealed[..24]),
+                Payload {
+                    msg: &sealed[24..],
+                    aad,
+                },
+            )
             .map_err(|_| DictateError::Crypto("blob authentication failed".into()))
     }
 
     /// Derive a key from a passphrase with Argon2id (m=64 MiB, t=3, p=1).
     pub fn from_passphrase(passphrase: &str, salt: &[u8; 16]) -> Result<Key> {
         use argon2::{Algorithm, Argon2, Params, Version};
-        let params = Params::new(64 * 1024, 3, 1, Some(32)).map_err(|e| DictateError::Crypto(e.to_string()))?;
+        let params = Params::new(64 * 1024, 3, 1, Some(32))
+            .map_err(|e| DictateError::Crypto(e.to_string()))?;
         let mut out = [0u8; 32];
         Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
             .hash_password_into(passphrase.as_bytes(), salt, &mut out)
@@ -130,7 +161,10 @@ impl WrappedKey {
         }
         let mut nonce = [0u8; 24];
         nonce.copy_from_slice(&b[..24]);
-        Ok(Self { nonce, ciphertext: b[24..].to_vec() })
+        Ok(Self {
+            nonce,
+            ciphertext: b[24..].to_vec(),
+        })
     }
 }
 
@@ -164,8 +198,14 @@ mod tests {
     #[test]
     fn passphrase_is_deterministic() -> Result<()> {
         let salt = [7u8; 16];
-        assert_eq!(Key::from_passphrase("pw", &salt)?, Key::from_passphrase("pw", &salt)?);
-        assert_ne!(Key::from_passphrase("pw", &salt)?, Key::from_passphrase("pw2", &salt)?);
+        assert_eq!(
+            Key::from_passphrase("pw", &salt)?,
+            Key::from_passphrase("pw", &salt)?
+        );
+        assert_ne!(
+            Key::from_passphrase("pw", &salt)?,
+            Key::from_passphrase("pw2", &salt)?
+        );
         Ok(())
     }
 }

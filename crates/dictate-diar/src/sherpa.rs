@@ -3,13 +3,16 @@
 //! GTCRN / DPDFNet denoising.
 
 use crate::vad::{SpeechSpan, Vad};
-use crate::{DiarizeOptions, Diarizer, Denoiser, Embedder, SpeakerTurn};
+use crate::{Denoiser, DiarizeOptions, Diarizer, Embedder, SpeakerTurn};
 use dictate_core::{DictateError, Result, SpeakerId};
 use std::path::Path;
 
 fn path_str(p: &Path) -> Result<String> {
     if !p.exists() {
-        return Err(DictateError::Model(format!("missing model file {}", p.display())));
+        return Err(DictateError::Model(format!(
+            "missing model file {}",
+            p.display()
+        )));
     }
     Ok(p.to_string_lossy().into_owned())
 }
@@ -49,7 +52,10 @@ impl Vad for SileroVad {
             while !vad.is_empty() {
                 if let Some(seg) = vad.front() {
                     let start = seg.start().max(0) as usize;
-                    spans.push(SpeechSpan { start, end: start + seg.n().max(0) as usize });
+                    spans.push(SpeechSpan {
+                        start,
+                        end: start + seg.n().max(0) as usize,
+                    });
                 }
                 vad.pop();
             }
@@ -96,7 +102,10 @@ impl Diarizer for PyannoteDiarizer {
         cfg.min_duration_on = opts.min_duration_on_s;
         cfg.min_duration_off = opts.min_duration_off_s;
         self.inner.set_config(&cfg);
-        let res = self.inner.process(pcm).ok_or_else(|| DictateError::Inference("diarization failed".into()))?;
+        let res = self
+            .inner
+            .process(pcm)
+            .ok_or_else(|| DictateError::Inference("diarization failed".into()))?;
         Ok(res
             .sort_by_start_time()
             .into_iter()
@@ -104,7 +113,11 @@ impl Diarizer for PyannoteDiarizer {
                 start_ms: (s.start.max(0.0) * 1000.0) as u64,
                 end_ms: (s.end.max(0.0) * 1000.0) as u64,
                 speaker: SpeakerId(s.speaker.max(0) as u32),
-                confidence: if s.confidence > 0.0 { s.confidence } else { 1.0 },
+                confidence: if s.confidence > 0.0 {
+                    s.confidence
+                } else {
+                    1.0
+                },
             })
             .collect())
     }
@@ -133,13 +146,20 @@ impl Embedder for SherpaEmbedder {
     }
 
     fn embed(&mut self, pcm: &[f32]) -> Result<Vec<f32>> {
-        let stream = self.inner.create_stream().ok_or_else(|| DictateError::Inference("embedding stream".into()))?;
+        let stream = self
+            .inner
+            .create_stream()
+            .ok_or_else(|| DictateError::Inference("embedding stream".into()))?;
         stream.accept_waveform(16_000, pcm);
         stream.input_finished();
         if !self.inner.is_ready(&stream) {
-            return Err(DictateError::Inference("utterance too short for an embedding".into()));
+            return Err(DictateError::Inference(
+                "utterance too short for an embedding".into(),
+            ));
         }
-        self.inner.compute(&stream).ok_or_else(|| DictateError::Inference("embedding failed".into()))
+        self.inner
+            .compute(&stream)
+            .ok_or_else(|| DictateError::Inference("embedding failed".into()))
     }
 }
 
@@ -170,7 +190,10 @@ impl Denoiser for SherpaDenoiser {
     fn denoise(&mut self, pcm: &[f32]) -> Result<Vec<f32>> {
         let out = self.inner.run(pcm, 16_000);
         if out.sample_rate != 16_000 {
-            return Err(DictateError::Inference(format!("denoiser returned {} Hz", out.sample_rate)));
+            return Err(DictateError::Inference(format!(
+                "denoiser returned {} Hz",
+                out.sample_rate
+            )));
         }
         Ok(out.samples)
     }

@@ -37,7 +37,12 @@ impl StreamSealer {
 
     /// Resume sealing an existing stream (after recovery) at `counter`.
     pub fn with_prefix(key: &Key, prefix: [u8; NONCE_PREFIX_LEN], counter: u32) -> Self {
-        Self { cipher: XChaCha20Poly1305::new(key.as_bytes().into()), prefix, counter, finished: false }
+        Self {
+            cipher: XChaCha20Poly1305::new(key.as_bytes().into()),
+            prefix,
+            counter,
+            finished: false,
+        }
     }
 
     pub fn prefix(&self) -> [u8; NONCE_PREFIX_LEN] {
@@ -59,7 +64,13 @@ impl StreamSealer {
         let n = nonce(&self.prefix, self.counter, last);
         let ct = self
             .cipher
-            .encrypt(&n, Payload { msg: plaintext, aad })
+            .encrypt(
+                &n,
+                Payload {
+                    msg: plaintext,
+                    aad,
+                },
+            )
             .map_err(|_| DictateError::Crypto("seal failed".into()))?;
         self.counter += 1;
         self.finished = last;
@@ -83,7 +94,12 @@ pub struct Opened {
 
 impl StreamOpener {
     pub fn new(key: &Key, prefix: [u8; NONCE_PREFIX_LEN]) -> Self {
-        Self { cipher: XChaCha20Poly1305::new(key.as_bytes().into()), prefix, counter: 0, finished: false }
+        Self {
+            cipher: XChaCha20Poly1305::new(key.as_bytes().into()),
+            prefix,
+            counter: 0,
+            finished: false,
+        }
     }
 
     pub fn counter(&self) -> u32 {
@@ -107,13 +123,25 @@ impl StreamOpener {
         }
         for last in [false, true] {
             let n = nonce(&self.prefix, self.counter, last);
-            if let Ok(pt) = self.cipher.decrypt(&n, Payload { msg: ciphertext, aad }) {
+            if let Ok(pt) = self.cipher.decrypt(
+                &n,
+                Payload {
+                    msg: ciphertext,
+                    aad,
+                },
+            ) {
                 self.counter += 1;
                 self.finished = last;
-                return Ok(Opened { plaintext: pt, last });
+                return Ok(Opened {
+                    plaintext: pt,
+                    last,
+                });
             }
         }
-        Err(DictateError::Crypto(format!("chunk {} failed authentication", self.counter)))
+        Err(DictateError::Crypto(format!(
+            "chunk {} failed authentication",
+            self.counter
+        )))
     }
 }
 

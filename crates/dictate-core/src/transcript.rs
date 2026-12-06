@@ -22,7 +22,14 @@ pub struct Word {
 
 impl Word {
     pub fn new(text: impl Into<String>, start_ms: u64, end_ms: u64, confidence: f32) -> Self {
-        Self { text: text.into(), start_ms, end_ms, confidence, speaker: None, overlap: false }
+        Self {
+            text: text.into(),
+            start_ms,
+            end_ms,
+            confidence,
+            speaker: None,
+            overlap: false,
+        }
     }
 
     pub fn mid_ms(&self) -> u64 {
@@ -108,7 +115,11 @@ mod tests {
             speaker: None,
             start_ms: 0,
             end_ms: 1,
-            words: vec![Word::new("Hello", 0, 1, 1.0), Word::new(",", 1, 1, 1.0), Word::new("world", 1, 2, 0.5)],
+            words: vec![
+                Word::new("Hello", 0, 1, 1.0),
+                Word::new(",", 1, 1, 1.0),
+                Word::new("world", 1, 2, 0.5),
+            ],
         };
         assert_eq!(seg.text(), "Hello, world");
         assert!((seg.avg_confidence() - 0.8333).abs() < 1e-3);

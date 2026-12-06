@@ -18,7 +18,11 @@ pub struct LongformOptions {
 
 impl Default for LongformOptions {
     fn default() -> Self {
-        Self { pad_ms: 200, resume_from_chunk: 0, guards: true }
+        Self {
+            pad_ms: 200,
+            resume_from_chunk: 0,
+            guards: true,
+        }
     }
 }
 
@@ -31,25 +35,59 @@ pub struct LongformResult {
 }
 
 /// Plan ASR chunks for `pcm` (sample ranges).
-pub fn plan_chunks(engine: &dyn AsrEngine, vad: &mut dyn Vad, pcm: &[f32], pad_ms: u64) -> Result<Vec<SpeechSpan>> {
+pub fn plan_chunks(
+    engine: &dyn AsrEngine,
+    vad: &mut dyn Vad,
+    pcm: &[f32],
+    pad_ms: u64,
+) -> Result<Vec<SpeechSpan>> {
     let spans = vad.detect(pcm)?;
     let max_len = (engine.max_chunk_secs() * RATE as f32) as usize;
-    Ok(chunk_spans(&spans, pcm.len(), max_len.max(RATE), (pad_ms as usize * RATE) / 1000))
+    Ok(chunk_spans(
+        &spans,
+        pcm.len(),
+        max_len.max(RATE),
+        (pad_ms as usize * RATE) / 1000,
+    ))
 }
 
 fn ms(sample: usize) -> u64 {
     (sample as u64 * 1000) / RATE as u64
 }
 
-fn decode_with_retry(engine: &mut dyn AsrEngine, pcm: &[f32], span: SpeechSpan, opts: &DecodeOptions, depth: u8) -> (Vec<Word>, Vec<(u64, u64)>) {
+fn decode_with_retry(
+    engine: &mut dyn AsrEngine,
+    pcm: &[f32],
+    span: SpeechSpan,
+    opts: &DecodeOptions,
+    depth: u8,
+) -> (Vec<Word>, Vec<(u64, u64)>) {
     let slice = &pcm[span.start..span.end];
     match engine.transcribe(slice, ms(span.start), opts) {
         Ok(w) => (w, Vec::new()),
         Err(e) if depth < 2 && span.end - span.start > RATE * 2 => {
             tracing::warn!(code = %e.code(), depth, "chunk failed; retrying in halves");
             let mid = span.start + (span.end - span.start) / 2;
-            let (mut w1, mut g1) = decode_with_retry(engine, pcm, SpeechSpan { start: span.start, end: mid }, opts, depth + 1);
-            let (w2, g2) = decode_with_retry(engine, pcm, SpeechSpan { start: mid, end: span.end }, opts, depth + 1);
+            let (mut w1, mut g1) = decode_with_retry(
+                engine,
+                pcm,
+                SpeechSpan {
+                    start: span.start,
+                    end: mid,
+                },
+                opts,
+                depth + 1,
+            );
+            let (w2, g2) = decode_with_retry(
+                engine,
+                pcm,
+                SpeechSpan {
+                    start: mid,
+                    end: span.end,
+                },
+                opts,
+                depth + 1,
+            );
             w1.extend(w2);
             g1.extend(g2);
             (w1, g1)
@@ -95,9 +133,15 @@ pub fn transcribe_long(
     }
     words.sort_by_key(|w| w.start_ms);
     if attempted > 0 && failed_chunks == attempted {
-        return Err(DictateError::Inference("no chunk could be transcribed".into()));
+        return Err(DictateError::Inference(
+            "no chunk could be transcribed".into(),
+        ));
     }
-    Ok(LongformResult { words, gaps, chunks_total: total })
+    Ok(LongformResult {
+        words,
+        gaps,
+        chunks_total: total,
+    })
 }
 
 #[cfg(test)]
@@ -110,7 +154,13 @@ mod tests {
         let mut x = Vec::new();
         for s in 0..secs {
             let loud = s % 3 != 2; // 2 s speech, 1 s pause
-            x.extend((0..RATE).map(|i| if loud { (i as f32 * 0.07).sin() * 0.3 } else { 0.0003 }));
+            x.extend((0..RATE).map(|i| {
+                if loud {
+                    (i as f32 * 0.07).sin() * 0.3
+                } else {
+                    0.0003
+                }
+            }));
         }
         x
     }
@@ -121,16 +171,35 @@ mod tests {
         let mut eng = ScriptedEngine::words_per_second(2.0);
         let mut vad = EnergyVad::default();
         let mut calls = Vec::new();
-        let r = transcribe_long(&mut eng, &mut vad, &pcm, &DecodeOptions::default(), &LongformOptions::default(), vec![], |i, n, _| {
-            calls.push((i, n));
-            Ok(())
-        })?;
+        let r = transcribe_long(
+            &mut eng,
+            &mut vad,
+            &pcm,
+            &DecodeOptions::default(),
+            &LongformOptions::default(),
+            vec![],
+            |i, n, _| {
+                calls.push((i, n));
+                Ok(())
+            },
+        )?;
         assert!(r.chunks_total >= 1 && !r.words.is_empty() && r.gaps.is_empty());
         assert_eq!(calls.last().map(|c| c.0), Some(r.chunks_total));
         // Resume from the last chunk only.
-        let opts = LongformOptions { resume_from_chunk: r.chunks_total - 1, ..Default::default() };
+        let opts = LongformOptions {
+            resume_from_chunk: r.chunks_total - 1,
+            ..Default::default()
+        };
         let mut eng2 = ScriptedEngine::words_per_second(2.0);
-        let r2 = transcribe_long(&mut eng2, &mut vad, &pcm, &DecodeOptions::default(), &opts, vec![], |_, _, _| Ok(()))?;
+        let r2 = transcribe_long(
+            &mut eng2,
+            &mut vad,
+            &pcm,
+            &DecodeOptions::default(),
+            &opts,
+            vec![],
+            |_, _, _| Ok(()),
+        )?;
         assert_eq!(eng2.calls, 1);
         assert!(r2.words.len() <= r.words.len());
         Ok(())
@@ -141,11 +210,27 @@ mod tests {
         let pcm = speech(9);
         let mut eng = ScriptedEngine::words_per_second(2.0);
         eng.fail_when_longer_than_s = Some(1.5);
-        let r = transcribe_long(&mut eng, &mut EnergyVad::default(), &pcm, &DecodeOptions::default(), &LongformOptions::default(), vec![], |_, _, _| Ok(()))?;
+        let r = transcribe_long(
+            &mut eng,
+            &mut EnergyVad::default(),
+            &pcm,
+            &DecodeOptions::default(),
+            &LongformOptions::default(),
+            vec![],
+            |_, _, _| Ok(()),
+        )?;
         assert!(!r.words.is_empty(), "halved retries should succeed");
         let mut always = ScriptedEngine::words_per_second(2.0);
         always.fail_when_longer_than_s = Some(0.0);
-        let res = transcribe_long(&mut always, &mut EnergyVad::default(), &pcm, &DecodeOptions::default(), &LongformOptions::default(), vec![], |_, _, _| Ok(()));
+        let res = transcribe_long(
+            &mut always,
+            &mut EnergyVad::default(),
+            &pcm,
+            &DecodeOptions::default(),
+            &LongformOptions::default(),
+            vec![],
+            |_, _, _| Ok(()),
+        );
         assert!(res.is_err());
         Ok(())
     }

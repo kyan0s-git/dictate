@@ -31,7 +31,9 @@ impl fmt::Display for SessionId {
 impl std::str::FromStr for SessionId {
     type Err = DictateError;
     fn from_str(s: &str) -> Result<Self> {
-        Uuid::parse_str(s).map(Self).map_err(|_| DictateError::NotFound("session id".into()))
+        Uuid::parse_str(s)
+            .map(Self)
+            .map_err(|_| DictateError::NotFound("session id".into()))
     }
 }
 
@@ -90,7 +92,9 @@ impl SessionState {
             (S::Finalizing, T::JobsFailed) => S::NeedsAttention,
             (S::NeedsAttention, T::Retry) => S::Finalizing,
             (S::Ready, T::Rerun) => S::Finalizing,
-            (S::Recording | S::Paused | S::Finalizing | S::Recovering, T::CrashDetected) => S::Recovering,
+            (S::Recording | S::Paused | S::Finalizing | S::Recovering, T::CrashDetected) => {
+                S::Recovering
+            }
             (S::Recovering, T::RecoveryComplete) => S::Finalizing,
             (from, event) => return Err(DictateError::InvalidTransition { from, event }),
         };
@@ -99,7 +103,10 @@ impl SessionState {
 
     /// States a session must not be left in across an app restart.
     pub fn needs_recovery(self) -> bool {
-        matches!(self, Self::Recording | Self::Paused | Self::Finalizing | Self::Recovering)
+        matches!(
+            self,
+            Self::Recording | Self::Paused | Self::Finalizing | Self::Recovering
+        )
     }
 
     pub fn as_str(self) -> &'static str {
@@ -136,7 +143,11 @@ mod tests {
 
     #[test]
     fn happy_path() -> Result<()> {
-        let s = S::Idle.apply(T::Start)?.apply(T::Pause)?.apply(T::Resume)?.apply(T::Stop)?;
+        let s = S::Idle
+            .apply(T::Start)?
+            .apply(T::Pause)?
+            .apply(T::Resume)?
+            .apply(T::Stop)?;
         assert_eq!(s, S::Finalizing);
         assert_eq!(s.apply(T::JobsSucceeded)?, S::Ready);
         Ok(())
@@ -158,7 +169,15 @@ mod tests {
 
     #[test]
     fn state_strings_roundtrip() -> Result<()> {
-        for s in [S::Idle, S::Recording, S::Paused, S::Finalizing, S::Ready, S::NeedsAttention, S::Recovering] {
+        for s in [
+            S::Idle,
+            S::Recording,
+            S::Paused,
+            S::Finalizing,
+            S::Ready,
+            S::NeedsAttention,
+            S::Recovering,
+        ] {
             assert_eq!(S::parse(s.as_str())?, s);
         }
         Ok(())

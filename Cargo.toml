@@ -11,6 +11,7 @@ members = [
     "crates/dictate-llm",
     "crates/dictate-worker",
     "crates/dictate-bench",
+    "crates/dictate-service",
     "app/src-tauri",
 ]
 default-members = [
@@ -24,6 +25,7 @@ default-members = [
     "crates/dictate-llm",
     "crates/dictate-worker",
     "crates/dictate-bench",
+    "crates/dictate-service",
 ]
 
 [workspace.package]
@@ -43,6 +45,7 @@ dictate-diar = { path = "crates/dictate-diar" }
 dictate-align = { path = "crates/dictate-align" }
 dictate-llm = { path = "crates/dictate-llm" }
 dictate-worker = { path = "crates/dictate-worker" }
+dictate-service = { path = "crates/dictate-service" }
 
 anyhow = "1"
 thiserror = "2"

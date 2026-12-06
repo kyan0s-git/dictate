@@ -5,12 +5,18 @@
 const FILLERS: &[&str] = &["um", "uh", "erm", "er", "hmm", "mm", "uhm", "ah"];
 
 pub fn is_filler(word: &str) -> bool {
-    let w = word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    let w = word
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
     FILLERS.contains(&w.as_str())
 }
 
 pub fn without_fillers(words: &[&str]) -> Vec<String> {
-    words.iter().filter(|w| !is_filler(w)).map(|w| (*w).to_string()).collect()
+    words
+        .iter()
+        .filter(|w| !is_filler(w))
+        .map(|w| (*w).to_string())
+        .collect()
 }
 
 fn unit(w: &str) -> Option<u64> {
@@ -84,7 +90,11 @@ pub fn inverse_normalize(text: &str) -> String {
                     current = 0;
                 }
                 used_scale = true;
-            } else if w == "and" && count > 0 && j + 1 < toks.len() && unit(&toks[j + 1].to_lowercase()).is_some() {
+            } else if w == "and"
+                && count > 0
+                && j + 1 < toks.len()
+                && unit(&toks[j + 1].to_lowercase()).is_some()
+            {
                 // "one hundred and five"
             } else {
                 break;
@@ -97,10 +107,17 @@ pub fn inverse_normalize(text: &str) -> String {
             }
         }
         let value = total + current;
-        let next_is_percent = toks.get(j).map(|t| t.to_lowercase().starts_with("percent")).unwrap_or(false);
+        let next_is_percent = toks
+            .get(j)
+            .map(|t| t.to_lowercase().starts_with("percent"))
+            .unwrap_or(false);
         let worth = count > 1 || used_scale || next_is_percent || value >= 10;
         if count > 0 && worth {
-            let trailing: String = toks[j - 1].chars().rev().take_while(|c| matches!(c, ',' | '.' | '?' | '!')).collect();
+            let trailing: String = toks[j - 1]
+                .chars()
+                .rev()
+                .take_while(|c| matches!(c, ',' | '.' | '?' | '!'))
+                .collect();
             if next_is_percent {
                 let p = toks[j];
                 let rest = p.trim_start_matches(|c: char| c.is_alphabetic());
@@ -124,9 +141,18 @@ mod tests {
 
     #[test]
     fn itn_cases() {
-        assert_eq!(inverse_normalize("we sold twenty five units"), "we sold 25 units");
-        assert_eq!(inverse_normalize("about three hundred and five people."), "about 305 people.");
-        assert_eq!(inverse_normalize("growth of twelve percent"), "growth of 12%");
+        assert_eq!(
+            inverse_normalize("we sold twenty five units"),
+            "we sold 25 units"
+        );
+        assert_eq!(
+            inverse_normalize("about three hundred and five people."),
+            "about 305 people."
+        );
+        assert_eq!(
+            inverse_normalize("growth of twelve percent"),
+            "growth of 12%"
+        );
         assert_eq!(inverse_normalize("one of them"), "one of them");
         assert_eq!(inverse_normalize("two thousand twenty six"), "2026");
     }

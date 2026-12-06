@@ -55,7 +55,12 @@ mod tests {
     use super::*;
 
     fn p(cores: usize, ram: u64, gpu: bool) -> HardwareProfile {
-        HardwareProfile { logical_cores: cores, total_ram_mb: ram, has_gpu: gpu, benchmark_rtf: None }
+        HardwareProfile {
+            logical_cores: cores,
+            total_ram_mb: ram,
+            has_gpu: gpu,
+            benchmark_rtf: None,
+        }
     }
 
     #[test]

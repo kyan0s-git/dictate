@@ -1,0 +1,39 @@
+[package]
+name = "dictate-service"
+description = "Application services behind the Dictate UI: recorder, import, export, model installer, finalisation queue"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# Live microphone / system-audio capture via cpal.
+capture = ["dictate-audio/capture"]
+# Real models for live captions.
+sherpa = ["dictate-worker/sherpa"]
+# OS credential store for the master key.
+os-keyring = ["dictate-crypto/os-keyring"]
+
+[dependencies]
+dictate-core.workspace = true
+dictate-crypto.workspace = true
+dictate-audio.workspace = true
+dictate-store.workspace = true
+dictate-asr.workspace = true
+dictate-llm.workspace = true
+dictate-worker.workspace = true
+dictate-bench = { path = "../dictate-bench" }
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+sha2.workspace = true
+hex.workspace = true
+regex = "1"
+symphonia = { version = "0.5", default-features = false, features = ["wav", "flac", "mp3", "ogg", "vorbis", "pcm", "isomp4", "aac", "adpcm"] }
+ureq = { version = "2", default-features = false, features = ["tls", "native-certs"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

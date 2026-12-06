@@ -27,15 +27,31 @@ pub struct LlamaEngine {
 }
 
 impl LlamaEngine {
-    pub fn load(id: impl Into<String>, gguf: &Path, n_ctx: u32, threads: i32, gpu_layers: u32) -> Result<Self> {
+    pub fn load(
+        id: impl Into<String>,
+        gguf: &Path,
+        n_ctx: u32,
+        threads: i32,
+        gpu_layers: u32,
+    ) -> Result<Self> {
         if !gguf.exists() {
-            return Err(DictateError::Model(format!("missing model file {}", gguf.display())));
+            return Err(DictateError::Model(format!(
+                "missing model file {}",
+                gguf.display()
+            )));
         }
         let backend = LlamaBackend::init().map_err(inf)?;
         let params = LlamaModelParams::default().with_n_gpu_layers(gpu_layers);
-        let model = LlamaModel::load_from_file(&backend, gguf, &params).map_err(|e| DictateError::Model(format!("llm load: {e}")))?;
+        let model = LlamaModel::load_from_file(&backend, gguf, &params)
+            .map_err(|e| DictateError::Model(format!("llm load: {e}")))?;
         let n_ctx = n_ctx.min(model.n_ctx_train().max(2048));
-        Ok(Self { id: id.into(), backend, model, n_ctx, threads })
+        Ok(Self {
+            id: id.into(),
+            backend,
+            model,
+            n_ctx,
+            threads,
+        })
     }
 
     fn render(&self, system: &str, user: &str) -> Result<String> {
@@ -65,14 +81,19 @@ impl LlmEngine for LlamaEngine {
         let vocab = self.model.vocab();
         let tokens = vocab.tokenize(prompt.as_bytes(), false, true);
         if tokens.len() + opts.max_tokens >= self.n_ctx as usize {
-            return Err(DictateError::Inference("prompt too long for context window".into()));
+            return Err(DictateError::Inference(
+                "prompt too long for context window".into(),
+            ));
         }
         let cparams = LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(self.n_ctx))
             .with_n_batch(BATCH as u32)
             .with_n_threads(self.threads)
             .with_n_threads_batch(self.threads);
-        let mut ctx = self.model.new_context(&self.backend, cparams).map_err(inf)?;
+        let mut ctx = self
+            .model
+            .new_context(&self.backend, cparams)
+            .map_err(inf)?;
         let mut batch = LlamaBatch::new(BATCH, 1);
 
         // Prompt processing in batches; logits only for the very last token.

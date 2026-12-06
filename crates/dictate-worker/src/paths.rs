@@ -12,7 +12,12 @@ impl AppPaths {
         Self { root: root.into() }
     }
     pub fn ensure(&self) -> std::io::Result<()> {
-        for d in [self.audio_dir(), self.models_dir(), self.logs_dir(), self.backups_dir()] {
+        for d in [
+            self.audio_dir(),
+            self.models_dir(),
+            self.logs_dir(),
+            self.backups_dir(),
+        ] {
             std::fs::create_dir_all(d)?;
         }
         Ok(())
@@ -44,7 +49,11 @@ impl AppPaths {
         std::fs::read_dir(self.audio_dir())
             .map(|rd| {
                 rd.filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&prefix)))
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with(&prefix))
+                    })
                     .collect()
             })
             .unwrap_or_default()

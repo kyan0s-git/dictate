@@ -17,7 +17,8 @@ pub struct AuditRecord {
 pub struct AuditChain;
 
 impl AuditChain {
-    pub const GENESIS: &'static str = "0000000000000000000000000000000000000000000000000000000000000000";
+    pub const GENESIS: &'static str =
+        "0000000000000000000000000000000000000000000000000000000000000000";
 
     pub fn compute(prev_hash: &str, at: &str, actor: &str, action: &str, object: &str) -> String {
         let mut h = blake3::Hasher::new_derive_key("dictate audit v1");
@@ -43,7 +44,9 @@ impl AuditChain {
     pub fn verify(records: &[AuditRecord]) -> Option<usize> {
         let mut prev = Self::GENESIS.to_string();
         for (i, r) in records.iter().enumerate() {
-            if r.prev_hash != prev || r.hash != Self::compute(&prev, &r.at, &r.actor, &r.action, &r.object) {
+            if r.prev_hash != prev
+                || r.hash != Self::compute(&prev, &r.at, &r.actor, &r.action, &r.object)
+            {
                 return Some(i);
             }
             prev = r.hash.clone();

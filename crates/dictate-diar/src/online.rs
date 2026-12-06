@@ -14,7 +14,12 @@ pub struct OnlineDiarizer {
 
 impl OnlineDiarizer {
     pub fn new(threshold: f32, max_speakers: usize, first_label: u32) -> Self {
-        Self { centroids: Vec::new(), threshold, max_speakers, first_label }
+        Self {
+            centroids: Vec::new(),
+            threshold,
+            max_speakers,
+            first_label,
+        }
     }
 
     /// Assign a provisional speaker to one utterance embedding.

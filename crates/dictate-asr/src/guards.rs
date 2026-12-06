@@ -15,7 +15,10 @@ const STOCK_PHRASES: &[&str] = &[
 ];
 
 fn norm(s: &str) -> String {
-    s.chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect::<String>().to_lowercase()
+    s.chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect::<String>()
+        .to_lowercase()
 }
 
 /// Remove words whose midpoint is not inside (padded) speech.
@@ -27,13 +30,23 @@ pub fn drop_non_speech(words: Vec<Word>, speech_ms: &[(u64, u64)], pad_ms: u64) 
         .into_iter()
         .filter(|w| {
             let m = w.mid_ms();
-            speech_ms.iter().any(|&(s, e)| m + pad_ms >= s && m <= e + pad_ms)
+            speech_ms
+                .iter()
+                .any(|&(s, e)| m + pad_ms >= s && m <= e + pad_ms)
         })
         .collect()
 }
 
 pub fn spans_to_ms(spans: &[SpeechSpan], rate: u64, offset_ms: u64) -> Vec<(u64, u64)> {
-    spans.iter().map(|s| (offset_ms + s.start as u64 * 1000 / rate, offset_ms + s.end as u64 * 1000 / rate)).collect()
+    spans
+        .iter()
+        .map(|s| {
+            (
+                offset_ms + s.start as u64 * 1000 / rate,
+                offset_ms + s.end as u64 * 1000 / rate,
+            )
+        })
+        .collect()
 }
 
 /// Collapse an n-gram (n = 1..=6) repeated more than `max_repeats` times in a
@@ -46,7 +59,10 @@ pub fn collapse_loops(mut words: Vec<Word>, max_repeats: usize) -> (Vec<Word>, u
             let key: Vec<String> = words[i..i + n].iter().map(|w| norm(&w.text)).collect();
             let mut reps = 1;
             while i + (reps + 1) * n <= words.len()
-                && words[i + reps * n..i + (reps + 1) * n].iter().map(|w| norm(&w.text)).eq(key.iter().cloned())
+                && words[i + reps * n..i + (reps + 1) * n]
+                    .iter()
+                    .map(|w| norm(&w.text))
+                    .eq(key.iter().cloned())
             {
                 reps += 1;
             }
@@ -65,9 +81,18 @@ pub fn collapse_loops(mut words: Vec<Word>, max_repeats: usize) -> (Vec<Word>, u
 
 /// Drop stock phrases when they fill (almost) a whole chunk.
 pub fn drop_stock_phrases(words: Vec<Word>) -> Vec<Word> {
-    let text = norm(&words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "));
+    let text = norm(
+        &words
+            .iter()
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+    );
     let t = text.trim();
-    if STOCK_PHRASES.iter().any(|p| t == *p || (t.starts_with(p) && t.len() < p.len() + 12)) {
+    if STOCK_PHRASES
+        .iter()
+        .any(|p| t == *p || (t.starts_with(p) && t.len() < p.len() + 12))
+    {
         return Vec::new();
     }
     words
@@ -85,7 +110,10 @@ mod tests {
     use super::*;
 
     fn ws(t: &str) -> Vec<Word> {
-        t.split_whitespace().enumerate().map(|(i, w)| Word::new(w, i as u64 * 100, i as u64 * 100 + 90, 0.9)).collect()
+        t.split_whitespace()
+            .enumerate()
+            .map(|(i, w)| Word::new(w, i as u64 * 100, i as u64 * 100 + 90, 0.9))
+            .collect()
     }
 
     #[test]
@@ -103,6 +131,9 @@ mod tests {
         let w = drop_non_speech(ws("a b c d"), &[(0, 150)], 0);
         assert_eq!(w.len(), 2);
         assert!(drop_stock_phrases(ws("Thanks for watching!")).is_empty());
-        assert_eq!(drop_stock_phrases(ws("thanks for watching the lab demo today everyone")).len(), 8);
+        assert_eq!(
+            drop_stock_phrases(ws("thanks for watching the lab demo today everyone")).len(),
+            8
+        );
     }
 }

@@ -34,17 +34,26 @@ impl InstalledModel {
             .files
             .iter()
             .map(|f| f.path.as_str())
-            .find(|p| p.to_lowercase().rsplit('/').next().is_some_and(|base| base.contains(&n)))
+            .find(|p| {
+                p.to_lowercase()
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|base| base.contains(&n))
+            })
             .map(|p| self.dir.join(p))
     }
 }
 
 pub fn installed(paths: &AppPaths) -> Vec<InstalledModel> {
-    let Ok(rd) = std::fs::read_dir(paths.models_dir()) else { return Vec::new() };
+    let Ok(rd) = std::fs::read_dir(paths.models_dir()) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for e in rd.flatten() {
         let dir = e.path();
-        let Ok(json) = std::fs::read_to_string(dir.join("model.json")) else { continue };
+        let Ok(json) = std::fs::read_to_string(dir.join("model.json")) else {
+            continue;
+        };
         match serde_json::from_str::<ModelEntry>(&json) {
             Ok(entry) => out.push(InstalledModel { entry, dir }),
             Err(e) => tracing::warn!(error = %e, "ignoring unreadable model.json"),
@@ -54,7 +63,11 @@ pub fn installed(paths: &AppPaths) -> Vec<InstalledModel> {
     out
 }
 
-pub fn by_role<'a>(models: &'a [InstalledModel], role: Role, tier: Tier) -> Option<&'a InstalledModel> {
+pub fn by_role<'a>(
+    models: &'a [InstalledModel],
+    role: Role,
+    tier: Tier,
+) -> Option<&'a InstalledModel> {
     models
         .iter()
         .filter(|m| m.entry.role == role)
@@ -88,22 +101,37 @@ pub fn load(paths: &AppPaths, tier: Tier, threads: usize, demo_mode: bool) -> Re
             summary,
         });
     }
-    Err(DictateError::Model("no speech recognition model is installed".into()))
+    Err(DictateError::Model(
+        "no speech recognition model is installed".into(),
+    ))
 }
 
 #[allow(unused_variables)]
-fn load_llm(models: &[InstalledModel], tier: Tier, threads: usize, summary: &mut Vec<String>) -> Option<Box<dyn LlmEngine>> {
+fn load_llm(
+    models: &[InstalledModel],
+    tier: Tier,
+    threads: usize,
+    summary: &mut Vec<String>,
+) -> Option<Box<dyn LlmEngine>> {
     #[cfg(feature = "llama")]
     {
         let m = by_role(models, Role::Llm, tier)?;
         let gguf = m.file(".gguf")?;
         let ctx = if tier == Tier::A { 4096 } else { 8192 };
-        match dictate_llm::llama::LlamaEngine::load(m.entry.id.clone(), &gguf, ctx, threads as i32, 0) {
+        match dictate_llm::llama::LlamaEngine::load(
+            m.entry.id.clone(),
+            &gguf,
+            ctx,
+            threads as i32,
+            0,
+        ) {
             Ok(e) => {
                 summary.push(format!("llm: {}", m.entry.id));
                 return Some(Box::new(e));
             }
-            Err(e) => tracing::warn!(code = %e.code(), "LLM failed to load; using extractive notes"),
+            Err(e) => {
+                tracing::warn!(code = %e.code(), "LLM failed to load; using extractive notes")
+            }
         }
     }
     summary.push("notes: extractive".into());
@@ -111,29 +139,93 @@ fn load_llm(models: &[InstalledModel], tier: Tier, threads: usize, summary: &mut
 }
 
 #[cfg(feature = "sherpa")]
-fn sherpa_engines(models: &[InstalledModel], tier: Tier, threads: i32, summary: &mut Vec<String>) -> Result<Option<Engines>> {
+fn build_sherpa_asr(
+    asr_m: &InstalledModel,
+    threads: i32,
+) -> Result<dictate_asr::sherpa::SherpaAsr> {
     use dictate_asr::sherpa::{ModelFiles, SherpaAsr};
-    use dictate_diar::sherpa::{PyannoteDiarizer, SileroVad};
-
-    let Some(asr_m) = by_role(models, Role::FinalAsr, tier).or_else(|| by_role(models, Role::LiveAsr, tier)) else {
-        return Ok(None);
+    let need = |m: &InstalledModel, n: &str| {
+        m.file(n)
+            .ok_or_else(|| DictateError::Model(format!("{}: missing {n}", m.entry.id)))
     };
-    let need = |m: &InstalledModel, n: &str| m.file(n).ok_or_else(|| DictateError::Model(format!("{}: missing {n}", m.entry.id)));
     let tokens = need(asr_m, "tokens")?;
     let files = match asr_m.entry.kind.as_str() {
         "moonshine" => ModelFiles::Moonshine {
             preprocessor: asr_m.file("preprocess"),
             encoder: need(asr_m, "encode")?,
             uncached_decoder: asr_m.file("uncached"),
-            cached_decoder: asr_m.file("cached_decode").filter(|p| !p.to_string_lossy().contains("uncached")),
+            cached_decoder: asr_m
+                .file("cached_decode")
+                .filter(|p| !p.to_string_lossy().contains("uncached")),
             merged_decoder: asr_m.file("merged"),
         },
-        "nemo_transducer" => ModelFiles::NemoTransducer { encoder: need(asr_m, "encoder")?, decoder: need(asr_m, "decoder")?, joiner: need(asr_m, "joiner")? },
-        "whisper" => ModelFiles::Whisper { encoder: need(asr_m, "encoder")?, decoder: need(asr_m, "decoder")? },
-        "nemo_ctc" => ModelFiles::NemoCtc { model: need(asr_m, ".onnx")? },
+        "nemo_transducer" => ModelFiles::NemoTransducer {
+            encoder: need(asr_m, "encoder")?,
+            decoder: need(asr_m, "decoder")?,
+            joiner: need(asr_m, "joiner")?,
+        },
+        "whisper" => ModelFiles::Whisper {
+            encoder: need(asr_m, "encoder")?,
+            decoder: need(asr_m, "decoder")?,
+        },
+        "nemo_ctc" => ModelFiles::NemoCtc {
+            model: need(asr_m, ".onnx")?,
+        },
         other => return Err(DictateError::Model(format!("unsupported ASR kind {other}"))),
     };
-    let asr = SherpaAsr::new(asr_m.entry.id.clone(), &files, &tokens, threads, "cpu", None)?;
+    SherpaAsr::new(
+        asr_m.entry.id.clone(),
+        &files,
+        &tokens,
+        threads,
+        "cpu",
+        None,
+    )
+}
+
+/// ASR for live captions: the live-role model (small and fast), else the
+/// final one; a scripted engine in demo mode.
+pub fn load_live_asr(
+    paths: &AppPaths,
+    tier: Tier,
+    threads: usize,
+    demo_mode: bool,
+) -> Result<Box<dyn AsrEngine>> {
+    let models = installed(paths);
+    #[cfg(feature = "sherpa")]
+    {
+        if let Some(m) =
+            by_role(&models, Role::LiveAsr, tier).or_else(|| by_role(&models, Role::FinalAsr, tier))
+        {
+            return Ok(Box::new(build_sherpa_asr(m, threads as i32)?));
+        }
+    }
+    let _ = (&models, tier, threads);
+    if demo_mode {
+        return Ok(Box::new(
+            dictate_asr::mock::ScriptedEngine::words_per_second(2.2),
+        ));
+    }
+    Err(DictateError::Model(
+        "no live speech recognition model is installed".into(),
+    ))
+}
+
+#[cfg(feature = "sherpa")]
+fn sherpa_engines(
+    models: &[InstalledModel],
+    tier: Tier,
+    threads: i32,
+    summary: &mut Vec<String>,
+) -> Result<Option<Engines>> {
+    use dictate_diar::sherpa::{PyannoteDiarizer, SileroVad};
+
+    let Some(asr_m) =
+        by_role(models, Role::FinalAsr, tier).or_else(|| by_role(models, Role::LiveAsr, tier))
+    else {
+        return Ok(None);
+    };
+    let asr = build_sherpa_asr(asr_m, threads)?;
     summary.push(format!("asr: {}", asr_m.entry.id));
 
     let vad: Box<dyn Vad> = match by_role(models, Role::Vad, tier).and_then(|m| m.file(".onnx")) {
@@ -159,5 +251,11 @@ fn sherpa_engines(models: &[InstalledModel], tier: Tier, threads: i32, summary: 
             None
         }
     };
-    Ok(Some(Engines { vad, asr: Box::new(asr), diarizer, llm: None, summary: std::mem::take(summary) }))
+    Ok(Some(Engines {
+        vad,
+        asr: Box::new(asr),
+        diarizer,
+        llm: None,
+        summary: std::mem::take(summary),
+    }))
 }

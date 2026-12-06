@@ -79,7 +79,11 @@ pub fn agglomerative(embeddings: &[Vec<f32>], k: Option<usize>, threshold: f32) 
         clusters[best.1].extend(merged);
     }
     let mut labels = vec![0usize; n];
-    let mut order: Vec<(usize, usize)> = clusters.iter().enumerate().map(|(ci, c)| (c.iter().copied().min().unwrap_or(0), ci)).collect();
+    let mut order: Vec<(usize, usize)> = clusters
+        .iter()
+        .enumerate()
+        .map(|(ci, c)| (c.iter().copied().min().unwrap_or(0), ci))
+        .collect();
     order.sort();
     for (new_label, (_, ci)) in order.into_iter().enumerate() {
         for &i in &clusters[ci] {
@@ -128,7 +132,13 @@ mod tests {
     use super::*;
 
     fn pts() -> Vec<Vec<f32>> {
-        vec![vec![1.0, 0.0, 0.05], vec![0.98, 0.05, 0.0], vec![0.0, 1.0, 0.0], vec![0.05, 0.97, 0.02], vec![0.0, 0.0, 1.0]]
+        vec![
+            vec![1.0, 0.0, 0.05],
+            vec![0.98, 0.05, 0.0],
+            vec![0.0, 1.0, 0.0],
+            vec![0.05, 0.97, 0.02],
+            vec![0.0, 0.0, 1.0],
+        ]
     }
 
     #[test]
@@ -149,6 +159,9 @@ mod tests {
         let current = vec![0, 0, 1, 0, 2];
         let fixed = vec![None, None, Some(1), None, None];
         let conf = vec![0.9, 0.9, 0.9, 0.2, 0.9];
-        assert_eq!(propagate_corrections(&e, &current, &fixed, &conf, 0.5), vec![0, 0, 1, 1, 2]);
+        assert_eq!(
+            propagate_corrections(&e, &current, &fixed, &conf, 0.5),
+            vec![0, 0, 1, 1, 2]
+        );
     }
 }

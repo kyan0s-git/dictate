@@ -63,7 +63,9 @@ impl SpoolHeader {
         }
         let version = u16::from_le_bytes([b[8], b[9]]);
         if version != VERSION {
-            return Err(DictateError::Storage(format!("unsupported spool version {version}")));
+            return Err(DictateError::Storage(format!(
+                "unsupported spool version {version}"
+            )));
         }
         let mut session_id = [0u8; 16];
         session_id.copy_from_slice(&b[10..26]);
@@ -76,7 +78,13 @@ impl SpoolHeader {
         if channels == 0 || rate == 0 {
             return Err(DictateError::Storage("corrupt spool header".into()));
         }
-        Ok(Self { session_id, channels, rate, key_id, nonce_prefix })
+        Ok(Self {
+            session_id,
+            channels,
+            rate,
+            key_id,
+            nonce_prefix,
+        })
     }
 }
 
@@ -114,12 +122,25 @@ pub struct SpoolWriter {
 }
 
 impl SpoolWriter {
-    pub fn create(path: &Path, key: &Key, session_id: [u8; 16], channels: u8, rate: u32, sync: SyncPolicy) -> Result<Self> {
+    pub fn create(
+        path: &Path,
+        key: &Key,
+        session_id: [u8; 16],
+        channels: u8,
+        rate: u32,
+        sync: SyncPolicy,
+    ) -> Result<Self> {
         if channels == 0 || rate == 0 {
             return Err(DictateError::Internal("invalid spool format".into()));
         }
         let sealer = StreamSealer::new(key);
-        let header = SpoolHeader { session_id, channels, rate, key_id: key.id(), nonce_prefix: sealer.prefix() };
+        let header = SpoolHeader {
+            session_id,
+            channels,
+            rate,
+            key_id: key.id(),
+            nonce_prefix: sealer.prefix(),
+        };
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         file.write_all(&header.to_bytes())?;
         file.sync_all()?;
@@ -227,7 +248,8 @@ impl SpoolWriter {
         let t_start = self.next_frame;
         let aad = chunk_aad(&self.header.session_id, self.seq, t_start);
         let ct = self.sealer.seal(&payload, &aad, last)?;
-        let len = u32::try_from(ct.len()).map_err(|_| DictateError::Internal("chunk too large".into()))?;
+        let len = u32::try_from(ct.len())
+            .map_err(|_| DictateError::Internal("chunk too large".into()))?;
         let mut rec = Vec::with_capacity(CHUNK_HEADER_LEN + ct.len());
         rec.extend_from_slice(&len.to_le_bytes());
         rec.extend_from_slice(&self.seq.to_le_bytes());
@@ -296,10 +318,13 @@ pub fn scan(path: &Path, key: &Key) -> Result<(RecoveryReport, Vec<TimedAudio>, 
     let mut file = File::open(path)?;
     let file_len = file.metadata()?.len();
     let mut hb = [0u8; HEADER_LEN];
-    file.read_exact(&mut hb).map_err(|_| DictateError::Storage("spool header missing".into()))?;
+    file.read_exact(&mut hb)
+        .map_err(|_| DictateError::Storage("spool header missing".into()))?;
     let header = SpoolHeader::parse(&hb)?;
     if header.key_id != key.id() {
-        return Err(DictateError::Crypto("spool was written with a different key".into()));
+        return Err(DictateError::Crypto(
+            "spool was written with a different key".into(),
+        ));
     }
     let mut opener = StreamOpener::new(key, header.nonce_prefix);
     let mut chunks = Vec::new();
@@ -334,9 +359,17 @@ pub fn scan(path: &Path, key: &Key) -> Result<(RecoveryReport, Vec<TimedAudio>, 
             Ok(opened) => {
                 let samples = flac::decode(&opened.plaintext)?;
                 end_frame = t_start + samples.len() as u64 / ch;
-                chunks.push(ChunkInfo { seq, t_start_frames: t_start, offset, len });
+                chunks.push(ChunkInfo {
+                    seq,
+                    t_start_frames: t_start,
+                    offset,
+                    len,
+                });
                 if !samples.is_empty() {
-                    audio.push(TimedAudio { t_start_frames: t_start, interleaved: samples });
+                    audio.push(TimedAudio {
+                        t_start_frames: t_start,
+                        interleaved: samples,
+                    });
                 }
                 finished = opened.last;
                 valid_end = body_end;
@@ -429,7 +462,9 @@ mod tests {
     use super::*;
 
     fn sine(frames: usize, ch: usize) -> Vec<i16> {
-        (0..frames * ch).map(|i| ((i as f32 * 0.01).sin() * 6000.0) as i16).collect()
+        (0..frames * ch)
+            .map(|i| ((i as f32 * 0.01).sin() * 6000.0) as i16)
+            .collect()
     }
 
     fn setup() -> Result<(tempfile::TempDir, PathBuf, Key)> {
@@ -460,7 +495,7 @@ mod tests {
         let mut w = SpoolWriter::create(&p, &k, [2; 16], 1, 16_000, SyncPolicy::Never)?;
         w.write(&x)?;
         drop(w); // simulated crash: no finish(), 500 frames still buffered
-        // Simulate a torn write of a 6th chunk.
+                 // Simulate a torn write of a 6th chunk.
         let mut f = OpenOptions::new().append(true).open(&p)?;
         f.write_all(&[200, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3])?;
         drop(f);
@@ -508,7 +543,10 @@ mod tests {
         let (_d, p, k) = setup()?;
         let w = SpoolWriter::create(&p, &k, [4; 16], 1, 16_000, SyncPolicy::Never)?;
         w.finish()?;
-        assert!(matches!(scan(&p, &Key::generate()), Err(DictateError::Crypto(_))));
+        assert!(matches!(
+            scan(&p, &Key::generate()),
+            Err(DictateError::Crypto(_))
+        ));
         Ok(())
     }
 

@@ -10,10 +10,14 @@ use dictate_align::{assign_speakers, build_segments, SegmentationOptions, Speake
 use dictate_asr::longform::{transcribe_long, LongformOptions};
 use dictate_asr::vocab::Vocabulary;
 use dictate_asr::DecodeOptions;
-use dictate_audio::opus_store::{decode_ogg_opus, encode_ogg_opus, open_file_bytes, seal_file_bytes, OpusQuality};
+use dictate_audio::opus_store::{
+    decode_ogg_opus, encode_ogg_opus, open_file_bytes, seal_file_bytes, OpusQuality,
+};
 use dictate_audio::{dsp, spool};
 use dictate_core::transcript::TranscriptDoc;
-use dictate_core::{DictateError, Result, SessionId, SessionState, SpeakerId, TranscriptKind, Transition, Word};
+use dictate_core::{
+    DictateError, Result, SessionId, SessionState, SpeakerId, TranscriptKind, Transition, Word,
+};
 use dictate_crypto::Key;
 use dictate_diar::channel::{spans_to_turns, suppress_bleed, YOU};
 use dictate_diar::DiarizeOptions;
@@ -69,7 +73,10 @@ pub fn load_audio(paths: &AppPaths, key: &Key, id: SessionId) -> Result<Vec<Vec<
     if exists(&sp) {
         let report = spool::recover(&sp, key)?;
         if !report.quarantined.is_empty() {
-            tracing::warn!(n = report.quarantined.len(), "spool had damaged chunks; gaps inserted");
+            tracing::warn!(
+                n = report.quarantined.len(),
+                "spool had damaged chunks; gaps inserted"
+            );
         }
         let (_, chans) = spool::read_timeline(&sp, key)?;
         return Ok(chans.iter().map(|c| dsp::i16_to_f32(c)).collect());
@@ -103,15 +110,32 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn ms_ranges_to_turns(r: &[(u64, u64)], sp: SpeakerId) -> Vec<SpeakerTurn> {
-    r.iter().map(|&(s, e)| SpeakerTurn { start_ms: s, end_ms: e, speaker: sp, confidence: 1.0 }).collect()
+    r.iter()
+        .map(|&(s, e)| SpeakerTurn {
+            start_ms: s,
+            end_ms: e,
+            speaker: sp,
+            confidence: 1.0,
+        })
+        .collect()
 }
 
 fn job_done(store: &Store, id: SessionId, stage: &str) -> Result<Option<Option<Vec<u8>>>> {
-    Ok(store.jobs(id)?.into_iter().find(|j| j.stage == stage && matches!(j.status, JobStatus::Done | JobStatus::Skipped)).map(|j| j.checkpoint))
+    Ok(store
+        .jobs(id)?
+        .into_iter()
+        .find(|j| j.stage == stage && matches!(j.status, JobStatus::Done | JobStatus::Skipped))
+        .map(|j| j.checkpoint))
 }
 
 /// Run (or resume) finalisation for one session.
-pub fn finalize(store: &mut Store, paths: &AppPaths, engines: &mut Engines, id: SessionId, sink: &mut dyn ProgressSink) -> Result<()> {
+pub fn finalize(
+    store: &mut Store,
+    paths: &AppPaths,
+    engines: &mut Engines,
+    id: SessionId,
+    sink: &mut dyn ProgressSink,
+) -> Result<()> {
     let session = store.session(id)?;
     match session.state {
         SessionState::Recovering => {
@@ -124,7 +148,12 @@ pub fn finalize(store: &mut Store, paths: &AppPaths, engines: &mut Engines, id: 
             store.transition(id, Transition::Rerun, serde_json::json!({}))?;
         }
         SessionState::Finalizing => {}
-        other => return Err(DictateError::Internal(format!("cannot finalise a session in state {}", other.as_str()))),
+        other => {
+            return Err(DictateError::Internal(format!(
+                "cannot finalise a session in state {}",
+                other.as_str()
+            )))
+        }
     }
     match run_stages(store, paths, engines, id, sink) {
         Ok(()) => {
@@ -133,13 +162,23 @@ pub fn finalize(store: &mut Store, paths: &AppPaths, engines: &mut Engines, id: 
         }
         Err(e) => {
             tracing::error!(code = %e.code(), "finalisation failed");
-            let _ = store.transition(id, Transition::JobsFailed, serde_json::json!({ "code": e.code().to_string() }));
+            let _ = store.transition(
+                id,
+                Transition::JobsFailed,
+                serde_json::json!({ "code": e.code().to_string() }),
+            );
             Err(e)
         }
     }
 }
 
-fn run_stages(store: &mut Store, paths: &AppPaths, engines: &mut Engines, id: SessionId, sink: &mut dyn ProgressSink) -> Result<()> {
+fn run_stages(
+    store: &mut Store,
+    paths: &AppPaths,
+    engines: &mut Engines,
+    id: SessionId,
+    sink: &mut dyn ProgressSink,
+) -> Result<()> {
     let key = store.session_key(id)?;
     let audio = load_audio(paths, &key, id)?;
     let duration_ms = audio.first().map_or(0, |c| c.len() as i64 * 1000 / 16_000);
@@ -148,13 +187,28 @@ fn run_stages(store: &mut Store, paths: &AppPaths, engines: &mut Engines, id: Se
     let session = store.session(id)?;
     let vocab_terms: Vec<String> = store
         .setting(&format!("vocab:{}", session.workspace_id))?
-        .map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
+        .map(|s| {
+            s.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(String::from)
+                .collect()
+        })
         .unwrap_or_default();
-    let decode = DecodeOptions { language: session.language.clone(), hotwords: vocab_terms.clone() };
+    let decode = DecodeOptions {
+        language: session.language.clone(),
+        hotwords: vocab_terms.clone(),
+    };
 
     // ---- ASR ---------------------------------------------------------------
     let fail = |store: &Store, stage: &str, e: &DictateError| {
-        let _ = store.upsert_job(id, stage, JobStatus::Failed, None, Some(&e.code().to_string()));
+        let _ = store.upsert_job(
+            id,
+            stage,
+            JobStatus::Failed,
+            None,
+            Some(&e.code().to_string()),
+        );
     };
     let asr_cp: AsrCheckpoint = match job_done(store, id, "asr")? {
         Some(Some(cp)) => {
@@ -162,7 +216,11 @@ fn run_stages(store: &mut Store, paths: &AppPaths, engines: &mut Engines, id: Se
             dec(&cp)?
         }
         _ => {
-            let prev = store.jobs(id)?.into_iter().find(|j| j.stage == "asr").and_then(|j| j.checkpoint);
+            let prev = store
+                .jobs(id)?
+                .into_iter()
+                .find(|j| j.stage == "asr")
+                .and_then(|j| j.checkpoint);
             let mut cp: AsrCheckpoint = prev.as_deref().map(dec).transpose()?.unwrap_or_default();
             if cp.done {
                 cp = AsrCheckpoint::default(); // explicit re-run
@@ -171,18 +229,41 @@ fn run_stages(store: &mut Store, paths: &AppPaths, engines: &mut Engines, id: Se
             store.upsert_job(id, "asr", JobStatus::Running, None, None)?;
             let res = (|| -> Result<()> {
                 for ch in cp.channel..audio.len() {
-                    let opts = LongformOptions { resume_from_chunk: if ch == cp.channel { cp.next_chunk } else { 0 }, ..Default::default() };
+                    let opts = LongformOptions {
+                        resume_from_chunk: if ch == cp.channel { cp.next_chunk } else { 0 },
+                        ..Default::default()
+                    };
                     let prior = std::mem::take(&mut cp.words[ch]);
                     let mut save_err = None;
-                    let r = transcribe_long(engines.asr.as_mut(), engines.vad.as_mut(), &audio[ch], &decode, &opts, prior, |done, total, words| {
-                        let snapshot = AsrCheckpoint { channel: ch, next_chunk: done, words: { let mut w = cp.words.clone(); w[ch] = words.to_vec(); w }, gaps: cp.gaps.clone(), done: false };
-                        if let Err(e) = enc(&snapshot).and_then(|b| store.upsert_job(id, "asr", JobStatus::Running, Some(&b), None)) {
-                            save_err = Some(e);
-                        }
-                        // Report progress only once the checkpoint is durable.
-                        sink.progress("asr", done + ch * total, total * audio.len());
-                        Ok(())
-                    })?;
+                    let r = transcribe_long(
+                        engines.asr.as_mut(),
+                        engines.vad.as_mut(),
+                        &audio[ch],
+                        &decode,
+                        &opts,
+                        prior,
+                        |done, total, words| {
+                            let snapshot = AsrCheckpoint {
+                                channel: ch,
+                                next_chunk: done,
+                                words: {
+                                    let mut w = cp.words.clone();
+                                    w[ch] = words.to_vec();
+                                    w
+                                },
+                                gaps: cp.gaps.clone(),
+                                done: false,
+                            };
+                            if let Err(e) = enc(&snapshot).and_then(|b| {
+                                store.upsert_job(id, "asr", JobStatus::Running, Some(&b), None)
+                            }) {
+                                save_err = Some(e);
+                            }
+                            // Report progress only once the checkpoint is durable.
+                            sink.progress("asr", done + ch * total, total * audio.len());
+                            Ok(())
+                        },
+                    )?;
                     if let Some(e) = save_err {
                         return Err(e);
                     }
@@ -219,7 +300,8 @@ fn run_stages(store: &mut Store, paths: &AppPaths, engines: &mut Engines, id: Se
                     let mic_spans = engines.vad.detect(&audio[0])?;
                     let own = suppress_bleed(&mic_spans, &audio[0], &audio[1], 480, 1.5);
                     let own_turns = spans_to_turns(&own, YOU, 16_000);
-                    let own_ms: Vec<(u64, u64)> = own_turns.iter().map(|t| (t.start_ms, t.end_ms)).collect();
+                    let own_ms: Vec<(u64, u64)> =
+                        own_turns.iter().map(|t| (t.start_ms, t.end_ms)).collect();
                     let mut turns = own_turns;
                     let remote = match engines.diarizer.as_mut() {
                         Some(d) => d.diarize(&audio[1], &opts)?,
@@ -228,14 +310,20 @@ fn run_stages(store: &mut Store, paths: &AppPaths, engines: &mut Engines, id: Se
                             spans_to_turns(&spans, SpeakerId(0), 16_000)
                         }
                     };
-                    turns.extend(remote.into_iter().map(|t| SpeakerTurn { speaker: SpeakerId(t.speaker.0 + 1), ..t }));
+                    turns.extend(remote.into_iter().map(|t| SpeakerTurn {
+                        speaker: SpeakerId(t.speaker.0 + 1),
+                        ..t
+                    }));
                     Ok(DiarCheckpoint { turns, own_ms })
                 } else {
                     let turns = match engines.diarizer.as_mut() {
                         Some(d) => d.diarize(&audio[0], &opts)?,
                         None => ms_ranges_to_turns(&[(0, duration_ms as u64)], SpeakerId(0)),
                     };
-                    Ok(DiarCheckpoint { turns, own_ms: vec![] })
+                    Ok(DiarCheckpoint {
+                        turns,
+                        own_ms: vec![],
+                    })
                 }
             })();
             let cp = match res {
@@ -243,8 +331,18 @@ fn run_stages(store: &mut Store, paths: &AppPaths, engines: &mut Engines, id: Se
                 Err(e) => {
                     // Diarization failure is not fatal: fall back to one speaker per channel.
                     tracing::warn!(code = %e.code(), "diarization failed; using single-speaker fallback");
-                    let turns = (0..audio.len()).map(|c| SpeakerTurn { start_ms: 0, end_ms: duration_ms as u64, speaker: SpeakerId(c as u32), confidence: 0.0 }).collect();
-                    DiarCheckpoint { turns, own_ms: vec![] }
+                    let turns = (0..audio.len())
+                        .map(|c| SpeakerTurn {
+                            start_ms: 0,
+                            end_ms: duration_ms as u64,
+                            speaker: SpeakerId(c as u32),
+                            confidence: 0.0,
+                        })
+                        .collect();
+                    DiarCheckpoint {
+                        turns,
+                        own_ms: vec![],
+                    }
                 }
             };
             store.upsert_job(id, "diarize", JobStatus::Done, Some(&enc(&cp)?), None)?;
@@ -256,17 +354,26 @@ fn run_stages(store: &mut Store, paths: &AppPaths, engines: &mut Engines, id: Se
     // ---- Alignment → final transcript -----------------------------------------
     let doc: TranscriptDoc = if job_done(store, id, "align")?.is_some() {
         sink.stage_done("align", true, None);
-        store.latest_transcript(id)?.map(|(_, d)| d).ok_or_else(|| DictateError::NotFound("final transcript".into()))?
+        store
+            .latest_transcript(id)?
+            .map(|(_, d)| d)
+            .ok_or_else(|| DictateError::NotFound("final transcript".into()))?
     } else {
         store.upsert_job(id, "align", JobStatus::Running, None, None)?;
         let mut words: Vec<Word> = Vec::new();
         if channel_aware {
-            let mut mic: Vec<Word> = dictate_asr::guards::drop_non_speech(asr_cp.words[0].clone(), &diar.own_ms, 150);
+            let mut mic: Vec<Word> =
+                dictate_asr::guards::drop_non_speech(asr_cp.words[0].clone(), &diar.own_ms, 150);
             for w in &mut mic {
                 w.speaker = Some(YOU);
             }
             let mut remote = asr_cp.words.get(1).cloned().unwrap_or_default();
-            let remote_turns: Vec<SpeakerTurn> = diar.turns.iter().filter(|t| t.speaker != YOU).copied().collect();
+            let remote_turns: Vec<SpeakerTurn> = diar
+                .turns
+                .iter()
+                .filter(|t| t.speaker != YOU)
+                .copied()
+                .collect();
             assign_speakers(&mut remote, &remote_turns);
             for w in &mut remote {
                 w.speaker.get_or_insert(SpeakerId(1));
@@ -296,7 +403,11 @@ fn run_stages(store: &mut Store, paths: &AppPaths, engines: &mut Engines, id: Se
         };
         store.save_transcript(id, TranscriptKind::Final, &doc)?;
         store.upsert_job(id, "align", JobStatus::Done, None, None)?;
-        sink.stage_done("align", false, Some(format!("{} segments", doc.segments.len())));
+        sink.stage_done(
+            "align",
+            false,
+            Some(format!("{} segments", doc.segments.len())),
+        );
         doc
     };
 
@@ -305,17 +416,45 @@ fn run_stages(store: &mut Store, paths: &AppPaths, engines: &mut Engines, id: Se
         sink.stage_done("notes", true, None);
     } else {
         store.upsert_job(id, "notes", JobStatus::Running, None, None)?;
-        let ws_kind = store.workspaces()?.into_iter().find(|w| w.id == session.workspace_id).map(|w| w.kind).unwrap_or_default();
-        let template_id = store.setting(&format!("template:{id}"))?.unwrap_or_else(|| if ws_kind == "course" { "lecture".into() } else { "meeting".into() });
-        let template = Template::builtin(&template_id).or_else(|| Template::builtin("meeting")).ok_or_else(|| DictateError::Internal("templates".into()))?;
-        let names: std::collections::HashMap<u32, String> = store.speaker_names(id)?.into_iter().collect();
+        let ws_kind = store
+            .workspaces()?
+            .into_iter()
+            .find(|w| w.id == session.workspace_id)
+            .map(|w| w.kind)
+            .unwrap_or_default();
+        let template_id = store
+            .setting(&format!("template:{id}"))?
+            .unwrap_or_else(|| {
+                if ws_kind == "course" {
+                    "lecture".into()
+                } else {
+                    "meeting".into()
+                }
+            });
+        let template = Template::builtin(&template_id)
+            .or_else(|| Template::builtin("meeting"))
+            .ok_or_else(|| DictateError::Internal("templates".into()))?;
+        let names: std::collections::HashMap<u32, String> =
+            store.speaker_names(id)?.into_iter().collect();
         let speaker_name = |s: Option<u32>| match s {
-            Some(x) => names.get(&x).cloned().unwrap_or_else(|| if channel_aware && x == 0 { "You".into() } else { format!("Speaker {}", x + 1) }),
+            Some(x) => names.get(&x).cloned().unwrap_or_else(|| {
+                if channel_aware && x == 0 {
+                    "You".into()
+                } else {
+                    format!("Speaker {}", x + 1)
+                }
+            }),
             None => "Unknown".into(),
         };
-        let input = NotesInput { segments: &doc.segments, template: &template, speaker_name: &speaker_name };
+        let input = NotesInput {
+            segments: &doc.segments,
+            template: &template,
+            speaker_name: &speaker_name,
+        };
         let note: NoteDoc = match engines.llm.as_mut() {
-            Some(llm) => match dictate_llm::generate_notes(llm.as_mut(), &input, |d, t| sink.progress("notes", d, t)) {
+            Some(llm) => match dictate_llm::generate_notes(llm.as_mut(), &input, |d, t| {
+                sink.progress("notes", d, t)
+            }) {
                 Ok(n) => n,
                 Err(e) => {
                     tracing::warn!(code = %e.code(), "LLM notes failed; falling back to extractive");
@@ -327,9 +466,17 @@ fn run_stages(store: &mut Store, paths: &AppPaths, engines: &mut Engines, id: Se
         let items: Vec<NoteItemRow> = note
             .sections
             .iter()
-            .flat_map(|s| s.items.iter().map(|i| NoteItemRow { kind: s.key.clone(), text: i.text.clone(), citations: i.citations.clone(), verified: i.verified }))
+            .flat_map(|s| {
+                s.items.iter().map(|i| NoteItemRow {
+                    kind: s.key.clone(),
+                    text: i.text.clone(),
+                    citations: i.citations.clone(),
+                    verified: i.verified,
+                })
+            })
             .collect();
-        let body = serde_json::to_value(&note).map_err(|e| DictateError::Internal(e.to_string()))?;
+        let body =
+            serde_json::to_value(&note).map_err(|e| DictateError::Internal(e.to_string()))?;
         store.save_note(id, &template.id, &note.generator, &body, &items)?;
         if let Some(t) = &note.title {
             if session.title.trim().is_empty() || session.title.starts_with("Untitled") {

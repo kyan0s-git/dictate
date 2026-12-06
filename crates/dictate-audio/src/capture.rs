@@ -26,15 +26,29 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>> {
     let host = cpal::default_host();
     let default_in = host.default_input_device().and_then(|d| d.name().ok());
     let mut out = Vec::new();
-    for d in host.input_devices().map_err(|e| DictateError::Device(e.to_string()))? {
+    for d in host
+        .input_devices()
+        .map_err(|e| DictateError::Device(e.to_string()))?
+    {
         let name = d.name().unwrap_or_else(|_| "Unknown".into());
         let is_loopback = name.to_lowercase().contains("monitor");
-        out.push(DeviceInfo { is_default: Some(&name) == default_in.as_ref(), name, is_loopback });
+        out.push(DeviceInfo {
+            is_default: Some(&name) == default_in.as_ref(),
+            name,
+            is_loopback,
+        });
     }
     if cfg!(target_os = "windows") {
-        for d in host.output_devices().map_err(|e| DictateError::Device(e.to_string()))? {
+        for d in host
+            .output_devices()
+            .map_err(|e| DictateError::Device(e.to_string()))?
+        {
             let name = d.name().unwrap_or_else(|_| "Unknown".into());
-            out.push(DeviceInfo { name: format!("{name} (system audio)"), is_default: false, is_loopback: true });
+            out.push(DeviceInfo {
+                name: format!("{name} (system audio)"),
+                is_default: false,
+                is_loopback: true,
+            });
         }
     }
     Ok(out)
@@ -53,7 +67,9 @@ pub fn open(name: Option<&str>) -> Result<Capture> {
     let host = cpal::default_host();
     let dev_err = |e: &dyn std::fmt::Display| DictateError::Device(e.to_string());
     let device = match name {
-        None => host.default_input_device().ok_or_else(|| DictateError::Device("no input device".into()))?,
+        None => host
+            .default_input_device()
+            .ok_or_else(|| DictateError::Device("no input device".into()))?,
         Some(n) => {
             let base = n.trim_end_matches(" (system audio)");
             let mut found = host
@@ -76,7 +92,8 @@ pub fn open(name: Option<&str>) -> Result<Capture> {
     let sample_rate = config.sample_rate().0;
     let channels = config.channels();
     // ≥ 10 s of headroom (SPEC §4.2).
-    let (mut producer, consumer) = RingBuffer::<f32>::new(sample_rate as usize * usize::from(channels) * 10);
+    let (mut producer, consumer) =
+        RingBuffer::<f32>::new(sample_rate as usize * usize::from(channels) * 10);
     let err_fn = |e: cpal::StreamError| tracing::error!(error = %e, "capture stream error");
     let stream = match config.sample_format() {
         cpal::SampleFormat::F32 => device.build_input_stream(
@@ -99,11 +116,20 @@ pub fn open(name: Option<&str>) -> Result<Capture> {
             err_fn,
             None,
         ),
-        other => return Err(DictateError::Device(format!("unsupported sample format {other:?}"))),
+        other => {
+            return Err(DictateError::Device(format!(
+                "unsupported sample format {other:?}"
+            )))
+        }
     }
     .map_err(|e| dev_err(&e))?;
     stream.play().map_err(|e| dev_err(&e))?;
-    Ok(Capture { _stream: stream, consumer, sample_rate, channels })
+    Ok(Capture {
+        _stream: stream,
+        consumer,
+        sample_rate,
+        channels,
+    })
 }
 
 impl Capture {

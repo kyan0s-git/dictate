@@ -38,7 +38,9 @@ impl HighPass {
     pub fn process(&mut self, buf: &mut [f32]) {
         for s in buf.iter_mut() {
             let x = *s;
-            let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2 - self.a1 * self.y1 - self.a2 * self.y2;
+            let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2
+                - self.a1 * self.y1
+                - self.a2 * self.y2;
             self.x2 = self.x1;
             self.x1 = x;
             self.y2 = self.y1;
@@ -57,7 +59,11 @@ pub struct Level {
 
 pub fn level(buf: &[f32]) -> Level {
     if buf.is_empty() {
-        return Level { rms_dbfs: -120.0, peak: 0.0, clipped: false };
+        return Level {
+            rms_dbfs: -120.0,
+            peak: 0.0,
+            clipped: false,
+        };
     }
     let mut sum = 0.0f64;
     let mut peak = 0.0f32;
@@ -66,11 +72,17 @@ pub fn level(buf: &[f32]) -> Level {
         peak = peak.max(s.abs());
     }
     let rms = (sum / buf.len() as f64).sqrt() as f32;
-    Level { rms_dbfs: 20.0 * rms.max(1e-6).log10(), peak, clipped: peak >= 0.999 }
+    Level {
+        rms_dbfs: 20.0 * rms.max(1e-6).log10(),
+        peak,
+        clipped: peak >= 0.999,
+    }
 }
 
 pub fn f32_to_i16(buf: &[f32]) -> Vec<i16> {
-    buf.iter().map(|&s| (s.clamp(-1.0, 1.0) * 32767.0).round() as i16).collect()
+    buf.iter()
+        .map(|&s| (s.clamp(-1.0, 1.0) * 32767.0).round() as i16)
+        .collect()
 }
 
 pub fn i16_to_f32(buf: &[i16]) -> Vec<f32> {
@@ -82,7 +94,10 @@ pub fn downmix(interleaved: &[f32], channels: usize) -> Vec<f32> {
     if channels <= 1 {
         return interleaved.to_vec();
     }
-    interleaved.chunks_exact(channels).map(|f| f.iter().sum::<f32>() / channels as f32).collect()
+    interleaved
+        .chunks_exact(channels)
+        .map(|f| f.iter().sum::<f32>() / channels as f32)
+        .collect()
 }
 
 /// Split interleaved samples into per-channel buffers.

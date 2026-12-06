@@ -26,7 +26,13 @@ pub struct LiveConfig {
 
 impl Default for LiveConfig {
     fn default() -> Self {
-        Self { frame: 480, threshold_db: -42.0, endpoint_silence_ms: 600, max_utterance_ms: 15_000, partial_every_ms: 1_000 }
+        Self {
+            frame: 480,
+            threshold_db: -42.0,
+            endpoint_silence_ms: 600,
+            max_utterance_ms: 15_000,
+            partial_every_ms: 1_000,
+        }
     }
 }
 
@@ -47,7 +53,18 @@ pub struct LiveTranscriber {
 
 impl LiveTranscriber {
     pub fn new(cfg: LiveConfig, opts: DecodeOptions) -> Self {
-        Self { cfg, opts, pending: Vec::new(), utt: Vec::new(), utt_start_ms: 0, in_speech: false, silence_ms: 0, since_partial_ms: 0, pos_ms: 0, floor_db: -60.0 }
+        Self {
+            cfg,
+            opts,
+            pending: Vec::new(),
+            utt: Vec::new(),
+            utt_start_ms: 0,
+            in_speech: false,
+            silence_ms: 0,
+            since_partial_ms: 0,
+            pos_ms: 0,
+            floor_db: -60.0,
+        }
     }
 
     /// Jump the timeline (after a pause) without feeding audio.
@@ -77,9 +94,15 @@ impl LiveTranscriber {
             if self.in_speech {
                 self.utt.extend_from_slice(&f);
                 self.since_partial_ms += frame_ms;
-                self.silence_ms = if speech { 0 } else { self.silence_ms + frame_ms };
+                self.silence_ms = if speech {
+                    0
+                } else {
+                    self.silence_ms + frame_ms
+                };
                 let len_ms = (self.utt.len() as u64 * 1000) / 16_000;
-                if self.silence_ms >= self.cfg.endpoint_silence_ms || len_ms >= self.cfg.max_utterance_ms {
+                if self.silence_ms >= self.cfg.endpoint_silence_ms
+                    || len_ms >= self.cfg.max_utterance_ms
+                {
                     let words = engine.transcribe(&self.utt, self.utt_start_ms, &self.opts)?;
                     let words = crate::guards::apply(words, &[]);
                     if !words.is_empty() {
@@ -90,9 +113,16 @@ impl LiveTranscriber {
                 } else if self.since_partial_ms >= self.cfg.partial_every_ms {
                     self.since_partial_ms = 0;
                     let words = engine.transcribe(&self.utt, self.utt_start_ms, &self.opts)?;
-                    let text = words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+                    let text = words
+                        .iter()
+                        .map(|w| w.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ");
                     if !text.is_empty() {
-                        out.push(Caption::Partial { start_ms: self.utt_start_ms, text });
+                        out.push(Caption::Partial {
+                            start_ms: self.utt_start_ms,
+                            text,
+                        });
                     }
                 }
             }
@@ -126,16 +156,31 @@ mod tests {
         let mut eng = ScriptedEngine::words_per_second(3.0);
         let mut lt = LiveTranscriber::new(LiveConfig::default(), DecodeOptions::default());
         let mut caps = Vec::new();
-        let speech: Vec<f32> = (0..16_000 * 3).map(|i| (i as f32 * 0.07).sin() * 0.3).collect();
+        let speech: Vec<f32> = (0..16_000 * 3)
+            .map(|i| (i as f32 * 0.07).sin() * 0.3)
+            .collect();
         caps.extend(lt.push(&mut eng, &vec![0.0005; 8_000])?);
         for chunk in speech.chunks(1_600) {
             caps.extend(lt.push(&mut eng, chunk)?);
         }
         caps.extend(lt.push(&mut eng, &vec![0.0005; 16_000])?);
         assert!(caps.iter().any(|c| matches!(c, Caption::Partial { .. })));
-        let finals: Vec<_> = caps.iter().filter_map(|c| if let Caption::Final { words } = c { Some(words) } else { None }).collect();
+        let finals: Vec<_> = caps
+            .iter()
+            .filter_map(|c| {
+                if let Caption::Final { words } = c {
+                    Some(words)
+                } else {
+                    None
+                }
+            })
+            .collect();
         assert_eq!(finals.len(), 1);
-        assert!(finals[0][0].start_ms >= 250 && finals[0][0].start_ms <= 600, "{}", finals[0][0].start_ms);
+        assert!(
+            finals[0][0].start_ms >= 250 && finals[0][0].start_ms <= 600,
+            "{}",
+            finals[0][0].start_ms
+        );
         Ok(())
     }
 }

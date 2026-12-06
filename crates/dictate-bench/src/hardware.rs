@@ -10,7 +10,12 @@ pub fn total_ram_mb() -> u64 {
         if let Ok(s) = std::fs::read_to_string("/proc/meminfo") {
             for line in s.lines() {
                 if let Some(rest) = line.strip_prefix("MemTotal:") {
-                    let kb: u64 = rest.trim().trim_end_matches(" kB").trim().parse().unwrap_or(0);
+                    let kb: u64 = rest
+                        .trim()
+                        .trim_end_matches(" kB")
+                        .trim()
+                        .parse()
+                        .unwrap_or(0);
                     return kb / 1024;
                 }
             }
@@ -47,7 +52,9 @@ pub fn encoder_rtf() -> f32 {
 
 pub fn probe(has_gpu: bool) -> HardwareProfile {
     HardwareProfile {
-        logical_cores: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
+        logical_cores: std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1),
         total_ram_mb: total_ram_mb(),
         has_gpu,
         benchmark_rtf: Some(encoder_rtf()),

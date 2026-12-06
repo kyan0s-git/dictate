@@ -16,12 +16,21 @@ fn speechlike(secs: usize) -> Vec<i16> {
     let mut x = Vec::new();
     for s in 0..secs {
         let loud = s % 3 != 2;
-        x.extend((0..16_000).map(|i| if loud { (((i as f32) * 0.07).sin() * 9000.0) as i16 } else { 3 }));
+        x.extend((0..16_000).map(|i| {
+            if loud {
+                (((i as f32) * 0.07).sin() * 9000.0) as i16
+            } else {
+                3
+            }
+        }));
     }
     x
 }
 
-fn setup(secs: usize, crash: bool) -> Result<(tempfile::TempDir, AppPaths, Key, dictate_core::SessionId)> {
+fn setup(
+    secs: usize,
+    crash: bool,
+) -> Result<(tempfile::TempDir, AppPaths, Key, dictate_core::SessionId)> {
     let dir = tempfile::tempdir()?;
     let paths = AppPaths::new(dir.path());
     paths.ensure()?;
@@ -31,7 +40,14 @@ fn setup(secs: usize, crash: bool) -> Result<(tempfile::TempDir, AppPaths, Key, 
     let s = store.create_session(&ws.id, "Untitled lecture", SessionSource::Mic)?;
     store.transition(s.id, Transition::Start, serde_json::json!({}))?;
     let key = store.session_key(s.id)?;
-    let mut w = SpoolWriter::create(&paths.spool(s.id), &key, *s.id.0.as_bytes(), 1, 16_000, SyncPolicy::EveryChunk)?;
+    let mut w = SpoolWriter::create(
+        &paths.spool(s.id),
+        &key,
+        *s.id.0.as_bytes(),
+        1,
+        16_000,
+        SyncPolicy::EveryChunk,
+    )?;
     w.write(&speechlike(secs))?;
     if crash {
         drop(w); // app killed: no clean close, session left in Recording
@@ -53,10 +69,18 @@ fn in_process_finalise_after_crash() -> Result<()> {
 
     let row = store.session(id)?;
     assert_eq!(row.state, SessionState::Ready);
-    assert!(row.duration_ms >= 11_000, "recovered audio kept: {}", row.duration_ms);
-    let (_, doc) = store.latest_transcript(id)?.ok_or_else(|| dictate_core::DictateError::NotFound("t".into()))?;
+    assert!(
+        row.duration_ms >= 11_000,
+        "recovered audio kept: {}",
+        row.duration_ms
+    );
+    let (_, doc) = store
+        .latest_transcript(id)?
+        .ok_or_else(|| dictate_core::DictateError::NotFound("t".into()))?;
     assert!(!doc.segments.is_empty());
-    let note = store.latest_note(id)?.ok_or_else(|| dictate_core::DictateError::NotFound("n".into()))?;
+    let note = store
+        .latest_note(id)?
+        .ok_or_else(|| dictate_core::DictateError::NotFound("n".into()))?;
     assert_eq!(note.template, "lecture");
     assert!(!paths.spool(id).exists(), "spool removed after transcode");
     assert!(paths.opus(id, 0).exists());
@@ -70,10 +94,30 @@ fn in_process_finalise_after_crash() -> Result<()> {
     Ok(())
 }
 
-fn spawn_worker(paths: &AppPaths, master: &Key) -> Result<(std::process::Child, BufWriter<std::process::ChildStdin>, BufReader<std::process::ChildStdout>)> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_dictate-worker")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-    let mut tx = BufWriter::new(child.stdin.take().ok_or_else(|| dictate_core::DictateError::Internal("stdin".into()))?);
-    let mut rx = BufReader::new(child.stdout.take().ok_or_else(|| dictate_core::DictateError::Internal("stdout".into()))?);
+fn spawn_worker(
+    paths: &AppPaths,
+    master: &Key,
+) -> Result<(
+    std::process::Child,
+    BufWriter<std::process::ChildStdin>,
+    BufReader<std::process::ChildStdout>,
+)> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dictate-worker"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut tx = BufWriter::new(
+        child
+            .stdin
+            .take()
+            .ok_or_else(|| dictate_core::DictateError::Internal("stdin".into()))?,
+    );
+    let mut rx = BufReader::new(
+        child
+            .stdout
+            .take()
+            .ok_or_else(|| dictate_core::DictateError::Internal("stdout".into()))?,
+    );
     write_msg(
         &mut tx,
         &Request::Hello {
@@ -85,7 +129,10 @@ fn spawn_worker(paths: &AppPaths, master: &Key) -> Result<(std::process::Child, 
             demo_mode: true,
         },
     )?;
-    assert!(matches!(read_msg::<_, Event>(&mut rx)?, Some(Event::Ready { .. })));
+    assert!(matches!(
+        read_msg::<_, Event>(&mut rx)?,
+        Some(Event::Ready { .. })
+    ));
     Ok((child, tx, rx))
 }
 
@@ -110,7 +157,11 @@ fn worker_killed_mid_asr_resumes_from_checkpoint() -> Result<()> {
     assert!(seen >= 3);
     {
         let store = Store::open(&paths.db(), master.clone())?;
-        let asr = store.jobs(id)?.into_iter().find(|j| j.stage == "asr").ok_or_else(|| dictate_core::DictateError::NotFound("job".into()))?;
+        let asr = store
+            .jobs(id)?
+            .into_iter()
+            .find(|j| j.stage == "asr")
+            .ok_or_else(|| dictate_core::DictateError::NotFound("job".into()))?;
         assert_eq!(asr.status, JobStatus::Running);
         assert!(asr.checkpoint.is_some(), "checkpoint saved before kill");
         assert!(store.integrity_check()?);
@@ -123,7 +174,11 @@ fn worker_killed_mid_asr_resumes_from_checkpoint() -> Result<()> {
     let mut ok = false;
     while let Some(ev) = read_msg::<_, Event>(&mut rx)? {
         match ev {
-            Event::Progress { stage, done, .. } if stage == "asr" && first_asr_progress.is_none() => first_asr_progress = Some(done),
+            Event::Progress { stage, done, .. }
+                if stage == "asr" && first_asr_progress.is_none() =>
+            {
+                first_asr_progress = Some(done)
+            }
             Event::Finished { ok: o, .. } => {
                 ok = o;
                 break;
@@ -134,7 +189,10 @@ fn worker_killed_mid_asr_resumes_from_checkpoint() -> Result<()> {
     write_msg(&mut tx, &Request::Shutdown)?;
     child.wait()?;
     assert!(ok);
-    assert!(first_asr_progress.is_some_and(|d| d > seen), "resumed at {first_asr_progress:?}, killed after {seen}");
+    assert!(
+        first_asr_progress.is_some_and(|d| d > seen),
+        "resumed at {first_asr_progress:?}, killed after {seen}"
+    );
     let store = Store::open(&paths.db(), master)?;
     assert_eq!(store.session(id)?.state, SessionState::Ready);
     Ok(())

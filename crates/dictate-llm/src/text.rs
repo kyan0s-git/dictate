@@ -3,12 +3,14 @@
 use std::collections::{HashMap, HashSet};
 
 const STOP: &[&str] = &[
-    "a", "an", "the", "and", "or", "but", "if", "then", "so", "of", "to", "in", "on", "at", "for", "with", "by", "from", "as",
-    "is", "are", "was", "were", "be", "been", "being", "it", "its", "this", "that", "these", "those", "i", "you", "he", "she",
-    "we", "they", "me", "him", "her", "us", "them", "my", "your", "our", "their", "do", "does", "did", "have", "has", "had",
-    "will", "would", "can", "could", "should", "may", "might", "must", "not", "no", "yes", "just", "about", "into", "over",
-    "also", "very", "really", "there", "here", "what", "which", "who", "when", "where", "why", "how", "all", "any", "some",
-    "um", "uh", "like", "okay", "ok", "right", "know", "think", "going", "gonna", "get", "got", "lot", "kind", "sort", "one",
+    "a", "an", "the", "and", "or", "but", "if", "then", "so", "of", "to", "in", "on", "at", "for",
+    "with", "by", "from", "as", "is", "are", "was", "were", "be", "been", "being", "it", "its",
+    "this", "that", "these", "those", "i", "you", "he", "she", "we", "they", "me", "him", "her",
+    "us", "them", "my", "your", "our", "their", "do", "does", "did", "have", "has", "had", "will",
+    "would", "can", "could", "should", "may", "might", "must", "not", "no", "yes", "just", "about",
+    "into", "over", "also", "very", "really", "there", "here", "what", "which", "who", "when",
+    "where", "why", "how", "all", "any", "some", "um", "uh", "like", "okay", "ok", "right", "know",
+    "think", "going", "gonna", "get", "got", "lot", "kind", "sort", "one",
 ];
 
 pub fn tokens(s: &str) -> Vec<String> {
@@ -20,7 +22,11 @@ pub fn tokens(s: &str) -> Vec<String> {
 }
 
 pub fn content_words(s: &str) -> Vec<String> {
-    tokens(s).into_iter().filter(|w| w.len() > 2 && !STOP.contains(&w.as_str())).map(|w| stem(&w)).collect()
+    tokens(s)
+        .into_iter()
+        .filter(|w| w.len() > 2 && !STOP.contains(&w.as_str()))
+        .map(|w| stem(&w))
+        .collect()
 }
 
 /// Very light suffix stripping, enough to match "decided"/"decide".
@@ -35,7 +41,10 @@ pub fn stem(w: &str) -> String {
 
 /// Numbers, percentages, years, times in a string.
 pub fn numbers(s: &str) -> HashSet<String> {
-    tokens(s).into_iter().filter(|t| t.chars().any(|c| c.is_ascii_digit())).collect()
+    tokens(s)
+        .into_iter()
+        .filter(|t| t.chars().any(|c| c.is_ascii_digit()))
+        .collect()
 }
 
 /// Capitalised words not at sentence start (rough proper-noun detector).
@@ -44,7 +53,11 @@ pub fn proper_nouns(s: &str) -> HashSet<String> {
     let mut sentence_start = true;
     for raw in s.split_whitespace() {
         let w = raw.trim_matches(|c: char| !c.is_alphanumeric());
-        if !sentence_start && w.len() > 1 && w.chars().next().is_some_and(char::is_uppercase) && w.chars().skip(1).any(char::is_lowercase) {
+        if !sentence_start
+            && w.len() > 1
+            && w.chars().next().is_some_and(char::is_uppercase)
+            && w.chars().skip(1).any(char::is_lowercase)
+        {
             out.insert(w.to_lowercase());
         }
         sentence_start = raw.ends_with(['.', '?', '!', ':']);
@@ -108,7 +121,10 @@ mod tests {
 
     #[test]
     fn helpers() {
-        assert_eq!(content_words("We decided the budgets"), vec!["decid", "budget"]);
+        assert_eq!(
+            content_words("We decided the budgets"),
+            vec!["decid", "budget"]
+        );
         assert!(numbers("Due on March 3, 25% done").contains("25%"));
         assert!(proper_nouns("We met Alice and Bob. Then left").contains("alice"));
     }

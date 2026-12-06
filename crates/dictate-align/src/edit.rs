@@ -14,7 +14,11 @@ pub enum AlignOp {
 
 /// Minimal-edit alignment of two token sequences under `eq`.
 /// O(n·m) time and memory; callers chunk very long inputs.
-pub fn align_words<T, F: Fn(&T, &T) -> bool>(reference: &[T], hypothesis: &[T], eq: F) -> Vec<AlignOp> {
+pub fn align_words<T, F: Fn(&T, &T) -> bool>(
+    reference: &[T],
+    hypothesis: &[T],
+    eq: F,
+) -> Vec<AlignOp> {
     let (n, m) = (reference.len(), hypothesis.len());
     let w = m + 1;
     let mut d = vec![0u32; (n + 1) * w];
@@ -26,7 +30,8 @@ pub fn align_words<T, F: Fn(&T, &T) -> bool>(reference: &[T], hypothesis: &[T], 
     }
     for i in 1..=n {
         for j in 1..=m {
-            let sub = d[(i - 1) * w + j - 1] + u32::from(!eq(&reference[i - 1], &hypothesis[j - 1]));
+            let sub =
+                d[(i - 1) * w + j - 1] + u32::from(!eq(&reference[i - 1], &hypothesis[j - 1]));
             let del = d[(i - 1) * w + j] + 1;
             let ins = d[i * w + j - 1] + 1;
             d[i * w + j] = sub.min(del).min(ins);
@@ -38,7 +43,11 @@ pub fn align_words<T, F: Fn(&T, &T) -> bool>(reference: &[T], hypothesis: &[T], 
         if i > 0 && j > 0 {
             let same = eq(&reference[i - 1], &hypothesis[j - 1]);
             if d[i * w + j] == d[(i - 1) * w + j - 1] + u32::from(!same) {
-                ops.push(if same { AlignOp::Match(i - 1, j - 1) } else { AlignOp::Substitute(i - 1, j - 1) });
+                ops.push(if same {
+                    AlignOp::Match(i - 1, j - 1)
+                } else {
+                    AlignOp::Substitute(i - 1, j - 1)
+                });
                 i -= 1;
                 j -= 1;
                 continue;
@@ -65,7 +74,9 @@ pub fn char_distance(a: &str, b: &str) -> usize {
     for i in 1..=a.len() {
         cur[0] = i;
         for j in 1..=b.len() {
-            cur[j] = (prev[j - 1] + usize::from(a[i - 1] != b[j - 1])).min(prev[j] + 1).min(cur[j - 1] + 1);
+            cur[j] = (prev[j - 1] + usize::from(a[i - 1] != b[j - 1]))
+                .min(prev[j] + 1)
+                .min(cur[j - 1] + 1);
         }
         std::mem::swap(&mut prev, &mut cur);
     }
@@ -81,7 +92,15 @@ mod tests {
         let r = ["the", "cat", "sat"];
         let h = ["the", "bat", "sat", "down"];
         let ops = align_words(&r, &h, |a, b| a == b);
-        assert_eq!(ops, vec![AlignOp::Match(0, 0), AlignOp::Substitute(1, 1), AlignOp::Match(2, 2), AlignOp::Insert(3)]);
+        assert_eq!(
+            ops,
+            vec![
+                AlignOp::Match(0, 0),
+                AlignOp::Substitute(1, 1),
+                AlignOp::Match(2, 2),
+                AlignOp::Insert(3)
+            ]
+        );
     }
 
     #[test]

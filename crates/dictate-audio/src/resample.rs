@@ -14,12 +14,20 @@ pub struct StreamResampler {
 impl StreamResampler {
     pub fn new(from_rate: u32, to_rate: u32) -> Result<Self> {
         if from_rate == to_rate {
-            return Ok(Self { inner: None, pending: Vec::new(), chunk: 0 });
+            return Ok(Self {
+                inner: None,
+                pending: Vec::new(),
+                chunk: 0,
+            });
         }
         let chunk = 1024;
         let r = FftFixedIn::<f32>::new(from_rate as usize, to_rate as usize, chunk, 2, 1)
             .map_err(|e| DictateError::Internal(format!("resampler: {e}")))?;
-        Ok(Self { inner: Some(r), pending: Vec::new(), chunk })
+        Ok(Self {
+            inner: Some(r),
+            pending: Vec::new(),
+            chunk,
+        })
     }
 
     pub fn push(&mut self, input: &[f32]) -> Result<Vec<f32>> {
@@ -30,7 +38,9 @@ impl StreamResampler {
         let mut out = Vec::new();
         while self.pending.len() >= self.chunk {
             let block: Vec<f32> = self.pending.drain(..self.chunk).collect();
-            let res = r.process(&[block], None).map_err(|e| DictateError::Internal(format!("resample: {e}")))?;
+            let res = r
+                .process(&[block], None)
+                .map_err(|e| DictateError::Internal(format!("resample: {e}")))?;
             if let Some(ch) = res.into_iter().next() {
                 out.extend(ch);
             }
