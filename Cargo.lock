@@ -949,6 +949,12 @@ dependencies = [
 [[package]]
 name = "dictate-bench"
 version = "0.1.0"
+dependencies = [
+ "dictate-align",
+ "dictate-core",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "dictate-core"

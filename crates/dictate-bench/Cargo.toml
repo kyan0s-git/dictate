@@ -1,4 +1,19 @@
 [package]
 name = "dictate-bench"
-version = "0.1.0"
-edition = "2021"
+description = "Accuracy (WER/DER) and hardware benchmarks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "dictate-bench"
+path = "src/main.rs"
+
+[dependencies]
+dictate-core.workspace = true
+dictate-align.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
