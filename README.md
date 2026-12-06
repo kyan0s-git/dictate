@@ -53,7 +53,7 @@ diarization) and the **LLM host**. The LLM must stay in its own process; see
 
 ## Build and run
 
-Requirements: Rust 1.88+, Node 22+, CMake and a C++ compiler (for llama.cpp),
+Requirements: Rust (the version pinned in `rust-toolchain.toml`; rustup installs it), Node 22+, CMake and a C++ compiler (for llama.cpp),
 and on Linux `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev`.
 
 ```bash

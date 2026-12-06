@@ -4,6 +4,8 @@ description = "Out-of-process, resumable finalisation pipeline (ASR → diarizat
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "dictate-worker"

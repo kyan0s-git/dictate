@@ -52,7 +52,8 @@ jobs:
           git fetch -q --tags origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
           git checkout -q -B "$BRANCH" "origin/$BRANCH"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Rust toolchain (pinned in rust-toolchain.toml)
+        run: rustup toolchain install
       - uses: actions/setup-node@v6
         with:
           node-version: 22

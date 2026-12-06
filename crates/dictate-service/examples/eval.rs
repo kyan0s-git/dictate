@@ -1,0 +1,337 @@
+//! End-to-end evaluation through the real product path: each file is
+//! imported with `import_file` (decode, resample, encrypted spool), finalised
+//! by the `dictate-worker` sidecar (VAD, ASR, diarization, alignment, notes),
+//! then scored against the reference with `dictate-bench` (WER, DER).
+//!
+//! ```text
+//! cargo run -p dictate-service --example eval -- \
+//!     --worker <dir with dictate-worker and dictate-llm-host> \
+//!     --models <installed models dir> --sets <dir from make_sets.py> \
+//!     [--tier A|B|C] [--threads N] [--cases a,b] [--out results.json]
+//!     [--install model-id,model-id]
+//! ```
+//!
+//! `--install` first downloads models with the app's installer (resumable,
+//! SHA-256 checked) into the `--models` directory.
+//!
+//! Builds sets with `crates/dictate-bench/eval/make_sets.py`.
+
+use dictate_align::SpeakerTurn;
+use dictate_core::{DictateError, Result, SessionId, SpeakerId, Tier};
+use dictate_crypto::Key;
+use dictate_service::import::import_file;
+use dictate_service::Service;
+use dictate_worker::paths::AppPaths;
+use dictate_worker::protocol::Event;
+use dictate_worker::supervisor::{Supervisor, WorkerConfig};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+struct Args {
+    worker: PathBuf,
+    models: PathBuf,
+    sets: PathBuf,
+    tier: Tier,
+    threads: usize,
+    cases: Option<BTreeSet<String>>,
+    out: Option<PathBuf>,
+    install: Vec<String>,
+}
+
+fn arg_err(m: &str) -> DictateError {
+    DictateError::Internal(format!("{m}\nusage: eval --worker DIR --models DIR --sets DIR [--tier A|B|C] [--threads N] [--cases a,b] [--out FILE]"))
+}
+
+fn parse_args() -> Result<Args> {
+    let mut m = BTreeMap::new();
+    let v: Vec<String> = std::env::args().skip(1).collect();
+    for p in v.chunks(2) {
+        match p {
+            [k, val] if k.starts_with("--") => {
+                m.insert(k.trim_start_matches("--").to_string(), val.clone());
+            }
+            _ => return Err(arg_err("bad arguments")),
+        }
+    }
+    let path = |k: &str| {
+        m.get(k)
+            .map(PathBuf::from)
+            .ok_or_else(|| arg_err(&format!("missing --{k}")))
+    };
+    let tier = match m.get("tier").map(String::as_str) {
+        None | Some("A") => Tier::A,
+        Some("B") => Tier::B,
+        Some("C") => Tier::C,
+        Some(t) => return Err(arg_err(&format!("unknown tier {t}"))),
+    };
+    let threads = m
+        .get("threads")
+        .and_then(|t| t.parse().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(2, |n| n.get()));
+    Ok(Args {
+        worker: path("worker")?,
+        models: path("models")?,
+        sets: path("sets")?,
+        tier,
+        threads,
+        cases: m
+            .get("cases")
+            .map(|c| c.split(',').map(str::to_string).collect()),
+        out: m.get("out").map(PathBuf::from),
+        install: m
+            .get("install")
+            .map(|c| c.split(',').map(str::to_string).collect())
+            .unwrap_or_default(),
+    })
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("eval failed: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    let a = parse_args()?;
+    let manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(a.sets.join("manifest.json"))?)
+            .map_err(|e| DictateError::Internal(format!("manifest: {e}")))?;
+    let cases = manifest["cases"].as_array().cloned().unwrap_or_default();
+
+    let tmp = std::env::temp_dir().join(format!("dictate-eval-{}", std::process::id()));
+    let paths = AppPaths::new(&tmp);
+    paths.ensure()?;
+    std::fs::create_dir_all(&a.models)?;
+    link_models(&a.models, &paths.models_dir())?;
+    install_models(&paths, &a.install)?;
+    let key = Key::generate();
+    let svc = Service::open(paths.clone(), key.clone())?;
+    let ws = svc.store()?.ensure_default_workspace()?.id;
+    let mut sup = Supervisor::new(WorkerConfig {
+        exe: a
+            .worker
+            .join(format!("dictate-worker{}", std::env::consts::EXE_SUFFIX)),
+        data_dir: tmp.clone(),
+        master_key_hex: hex::encode(key.as_bytes()),
+        tier: a.tier,
+        threads: a.threads,
+        demo_mode: false,
+    });
+
+    let mut results = Vec::new();
+    for c in &cases {
+        let name = c["case"].as_str().unwrap_or_default();
+        if a.cases.as_ref().is_some_and(|s| !s.contains(name)) {
+            continue;
+        }
+        let audio = a.sets.join(c["audio"].as_str().unwrap_or_default());
+        let secs = c["seconds"].as_f64().unwrap_or(0.0);
+        eprintln!("== {name} ({secs:.0} s)");
+        let r = eval_case(&svc, &mut sup, &ws, name, &audio, &a.sets, secs);
+        match r {
+            Ok(v) => {
+                eprintln!("   {}", summary(&v));
+                results.push(v);
+            }
+            Err(e) => {
+                eprintln!("   FAILED: {e}");
+                results.push(json!({ "case": name, "error": e.to_string() }));
+            }
+        }
+    }
+    sup.shutdown();
+    let report = json!({
+        "tier": format!("{:?}", a.tier),
+        "threads": a.threads,
+        "results": results,
+    });
+    let text = serde_json::to_string_pretty(&report).unwrap_or_default();
+    match &a.out {
+        Some(p) => std::fs::write(p, text)?,
+        None => println!("{text}"),
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+fn install_models(paths: &AppPaths, ids: &[String]) -> Result<()> {
+    use dictate_service::installer::{bundled_manifest, install, HttpFetch};
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let manifest = bundled_manifest()?;
+    let fetch = HttpFetch::default();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    for id in ids {
+        let entry = manifest
+            .models
+            .iter()
+            .find(|m| &m.id == id)
+            .ok_or_else(|| arg_err(&format!("unknown model {id}")))?;
+        eprintln!("installing {id}");
+        let t = Instant::now();
+        let mut last = 0u64;
+        install(paths, entry, &fetch, &cancel, &mut |p| {
+            let pct = p.done_bytes * 100 / p.total_bytes.max(1);
+            if pct >= last + 25 {
+                eprintln!("   {pct}%");
+                last = pct;
+            }
+        })?;
+        eprintln!("   installed in {:.0} s", t.elapsed().as_secs_f64());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn link_models(src: &Path, dst: &Path) -> Result<()> {
+    if dst.exists() {
+        std::fs::remove_dir_all(dst)?;
+    }
+    std::os::unix::fs::symlink(std::fs::canonicalize(src)?, dst)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn link_models(_src: &Path, _dst: &Path) -> Result<()> {
+    Err(DictateError::Internal(
+        "eval links the models directory; run it on Unix".into(),
+    ))
+}
+
+fn summary(v: &Value) -> String {
+    let f = |k: &str| {
+        v[k].as_f64()
+            .map_or("-".into(), |x| format!("{:.1}%", x * 100.0))
+    };
+    format!(
+        "WER {}  DER {}  speakers {}/{}  RTF {:.2}  notes: {}",
+        f("wer"),
+        f("der"),
+        v["speakers_found"],
+        v["speakers_ref"],
+        v["rtf_total"].as_f64().unwrap_or(0.0),
+        v["notes_model"].as_str().unwrap_or("none"),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_case(
+    svc: &Service,
+    sup: &mut Supervisor,
+    ws: &str,
+    name: &str,
+    audio: &Path,
+    sets: &Path,
+    secs: f64,
+) -> Result<Value> {
+    let t0 = Instant::now();
+    let id: SessionId = import_file(svc, ws, audio)?;
+    let import_s = t0.elapsed().as_secs_f64();
+
+    let t1 = Instant::now();
+    let mut stages: Vec<Value> = Vec::new();
+    let mut last = Instant::now();
+    let mut fail: Option<String> = None;
+    let ok = sup.finalize(id, |ev| match ev {
+        Event::StageDone {
+            stage,
+            skipped,
+            note,
+            ..
+        } => {
+            stages.push(json!({
+                "stage": stage,
+                "seconds": (last.elapsed().as_secs_f64() * 100.0).round() / 100.0,
+                "skipped": skipped,
+                "note": note,
+            }));
+            last = Instant::now();
+        }
+        Event::Finished {
+            error_code: Some(c),
+            ..
+        } => fail = Some(c.clone()),
+        _ => {}
+    })?;
+    let finalize_s = t1.elapsed().as_secs_f64();
+    if !ok {
+        return Err(DictateError::Inference(format!(
+            "finalize failed: {}",
+            fail.unwrap_or_default()
+        )));
+    }
+
+    let d = svc.detail(id)?;
+    let doc = d
+        .transcript
+        .ok_or_else(|| DictateError::Internal("no transcript".into()))?;
+    let hyp_text: String = doc
+        .segments
+        .iter()
+        .map(|s| s.text())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut v = json!({
+        "case": name,
+        "audio_seconds": secs,
+        "import_seconds": round2(import_s),
+        "finalize_seconds": round2(finalize_s),
+        "rtf_total": round3((import_s + finalize_s) / secs.max(0.001)),
+        "stages": stages,
+        "models": doc.model_ids,
+        "gaps": doc.gaps.len(),
+        "notes_model": d.note.as_ref().map(|n| n.model_id.clone()),
+        "notes_template": d.note.as_ref().map(|n| n.template.clone()),
+        "notes": d.note.as_ref().map(|n| n.body.clone()),
+        "hypothesis": hyp_text,
+    });
+
+    if let Ok(reference) = std::fs::read_to_string(sets.join(format!("{name}.txt"))) {
+        let s = dictate_bench::wer::score(&reference, &hyp_text);
+        v["wer"] = json!(round4(s.wer()));
+        v["wer_stats"] = serde_json::to_value(&s).unwrap_or(Value::Null);
+    }
+
+    let hyp_turns: Vec<SpeakerTurn> = doc
+        .segments
+        .iter()
+        .filter_map(|s| {
+            s.speaker.map(|sp| SpeakerTurn {
+                start_ms: s.start_ms,
+                end_ms: s.end_ms,
+                speaker: sp,
+                confidence: 1.0,
+            })
+        })
+        .collect();
+    let found: BTreeSet<SpeakerId> = hyp_turns.iter().map(|t| t.speaker).collect();
+    v["speakers_found"] = json!(found.len());
+    v["speakers_ref"] = json!(1);
+    if let Ok(t) = std::fs::read_to_string(sets.join(format!("{name}.turns.json"))) {
+        let reference: Vec<SpeakerTurn> =
+            serde_json::from_str(&t).map_err(|e| DictateError::Internal(format!("turns: {e}")))?;
+        let ref_spk: BTreeSet<SpeakerId> = reference.iter().map(|t| t.speaker).collect();
+        v["speakers_ref"] = json!(ref_spk.len());
+        let s = dictate_bench::der::score(&reference, &hyp_turns, 10, 0);
+        let s250 = dictate_bench::der::score(&reference, &hyp_turns, 10, 250);
+        v["der"] = json!(round4(s.der()));
+        v["der_collar_250ms"] = json!(round4(s250.der()));
+        v["der_stats"] = serde_json::to_value(&s).unwrap_or(Value::Null);
+    }
+    svc.delete_session(id)?;
+    Ok(v)
+}
+
+fn round2(x: f64) -> f64 {
+    (x * 100.0).round() / 100.0
+}
+fn round3(x: f64) -> f64 {
+    (x * 1000.0).round() / 1000.0
+}
+fn round4(x: f64) -> f64 {
+    (x * 10_000.0).round() / 10_000.0
+}

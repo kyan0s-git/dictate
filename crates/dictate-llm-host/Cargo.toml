@@ -4,6 +4,8 @@ description = "Sidecar process that runs the local LLM (llama.cpp) for note gene
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "dictate-llm-host"

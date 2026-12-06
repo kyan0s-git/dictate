@@ -4,6 +4,8 @@ description = "Capture, DSP, crash-safe encrypted spool and Opus warm storage fo
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
 
 [features]
 default = []

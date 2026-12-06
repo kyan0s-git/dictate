@@ -20,8 +20,10 @@ fn read_wav_16k_mono(p: &std::path::Path) -> Vec<f32> {
         let len = u32::from_le_bytes([b[i + 4], b[i + 5], b[i + 6], b[i + 7]]) as usize;
         if id == b"data" {
             return b[i + 8..(i + 8 + len).min(b.len())]
-                .chunks_exact(2)
-                .map(|c| f32::from(i16::from_le_bytes([c[0], c[1]])) / 32768.0)
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| f32::from(i16::from_le_bytes(*c)) / 32768.0)
                 .collect();
         }
         i += 8 + len;

@@ -4,6 +4,8 @@ description = "Application services behind the Dictate UI: recorder, import, exp
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
 
 [features]
 default = []
@@ -22,7 +24,6 @@ dictate-store.workspace = true
 dictate-asr.workspace = true
 dictate-llm.workspace = true
 dictate-worker.workspace = true
-dictate-bench = { path = "../dictate-bench" }
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
@@ -33,6 +34,8 @@ symphonia = { version = "0.5", default-features = false, features = ["wav", "fla
 ureq = { version = "2", default-features = false, features = ["tls", "native-certs"] }
 
 [dev-dependencies]
+dictate-bench = { path = "../dictate-bench" }
+dictate-align.workspace = true
 tempfile.workspace = true
 
 [lints]

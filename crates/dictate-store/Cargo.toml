@@ -4,6 +4,8 @@ description = "Encrypted SQLite store: sessions, transcripts, notes, jobs, searc
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
 
 [dependencies]
 dictate-core.workspace = true
