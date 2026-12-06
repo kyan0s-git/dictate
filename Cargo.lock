@@ -1378,6 +1378,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dictate-llm-host"
+version = "0.1.0"
+dependencies = [
+ "dictate-core",
+ "dictate-llm",
+]
+
+[[package]]
 name = "dictate-service"
 version = "0.1.0"
 dependencies = [

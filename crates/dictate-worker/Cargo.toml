@@ -12,7 +12,6 @@ path = "src/main.rs"
 [features]
 default = []
 sherpa = ["dictate-asr/sherpa", "dictate-diar/sherpa"]
-llama = ["dictate-llm/llama"]
 
 [dependencies]
 dictate-core.workspace = true

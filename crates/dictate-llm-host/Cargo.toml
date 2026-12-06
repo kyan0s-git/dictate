@@ -1,0 +1,22 @@
+[package]
+name = "dictate-llm-host"
+description = "Sidecar process that runs the local LLM (llama.cpp) for note generation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "dictate-llm-host"
+path = "src/main.rs"
+
+[features]
+default = []
+# Without this feature the host builds but refuses to load models (CI/tests).
+llama = ["dictate-llm/llama"]
+
+[dependencies]
+dictate-core.workspace = true
+dictate-llm.workspace = true
+
+[lints]
+workspace = true

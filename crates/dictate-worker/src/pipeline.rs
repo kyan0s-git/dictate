@@ -521,6 +521,23 @@ fn run_stages(
 }
 
 /// Clear stage results so `finalize` re-runs them (e.g. after a model upgrade).
+/// Record that finalisation could not start (e.g. models failed to load) so
+/// the session moves to NeedsAttention instead of staying in Finalizing.
+pub fn mark_failed(store: &mut Store, id: SessionId, err: &DictateError) {
+    let code = err.code().to_string();
+    let _ = store.upsert_job(id, "asr", JobStatus::Failed, None, Some(&code));
+    if let Ok(s) = store.session(id) {
+        if s.state == SessionState::Recovering {
+            let _ = store.transition(id, Transition::RecoveryComplete, serde_json::json!({}));
+        }
+    }
+    let _ = store.transition(
+        id,
+        Transition::JobsFailed,
+        serde_json::json!({ "code": code }),
+    );
+}
+
 pub fn reset_stages(store: &Store, id: SessionId, from: &str) -> Result<()> {
     let mut on = false;
     for s in STAGES {

@@ -109,6 +109,8 @@ fn run() -> Result<()> {
                             engines = Some(e);
                         }
                         Err(e) => {
+                            tracing::error!(code = %e.code(), error = %e, "could not load models");
+                            pipeline::mark_failed(&mut store, session_id, &e);
                             write_msg(
                                 &mut out,
                                 &Event::Finished {
@@ -144,7 +146,40 @@ fn run() -> Result<()> {
     Ok(())
 }
 
+/// `dictate-worker --check-models <data_dir> [A|B|C]`: load the installed
+/// models and print what would be used (diagnostics; no user data read).
+fn check_models(args: &[String]) -> Result<()> {
+    let dir = args
+        .first()
+        .ok_or_else(|| DictateError::Internal("usage: --check-models <data_dir> [tier]".into()))?;
+    let tier = match args.get(1).map(String::as_str) {
+        Some("B") => dictate_core::Tier::B,
+        Some("C") => dictate_core::Tier::C,
+        _ => dictate_core::Tier::A,
+    };
+    let paths = AppPaths::new(dir);
+    for m in engines::installed(&paths) {
+        println!(
+            "installed: {} ({:?}, {})",
+            m.entry.id, m.entry.role, m.entry.kind
+        );
+    }
+    let e = engines::load(&paths, tier, 2, false)?;
+    for line in e.summary {
+        println!("{line}");
+    }
+    Ok(())
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--check-models") {
+        if let Err(e) = check_models(&args[1..]) {
+            eprintln!("dictate-worker: {} ({})", e.code(), e);
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(e) = run() {
         eprintln!("dictate-worker: {} ({})", e.code(), e);
         std::process::exit(1);

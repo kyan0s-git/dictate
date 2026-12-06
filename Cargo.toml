@@ -12,6 +12,7 @@ members = [
     "crates/dictate-worker",
     "crates/dictate-bench",
     "crates/dictate-service",
+    "crates/dictate-llm-host",
     "app/src-tauri",
 ]
 default-members = [
@@ -26,6 +27,7 @@ default-members = [
     "crates/dictate-worker",
     "crates/dictate-bench",
     "crates/dictate-service",
+    "crates/dictate-llm-host",
 ]
 
 [workspace.package]

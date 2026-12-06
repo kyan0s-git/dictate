@@ -27,19 +27,23 @@ pub struct InstalledModel {
 }
 
 impl InstalledModel {
-    /// First file whose name contains `needle` (case-insensitive).
+    /// The file whose name starts with `needle` (case-insensitive), else the
+    /// first whose name contains it. Prefix matches win so that
+    /// `cached_decode` never resolves to `uncached_decode…`.
     pub fn file(&self, needle: &str) -> Option<PathBuf> {
         let n = needle.to_lowercase();
-        self.entry
-            .files
+        let base = |p: &str| {
+            p.to_lowercase()
+                .rsplit('/')
+                .next()
+                .map(str::to_string)
+                .unwrap_or_default()
+        };
+        let paths: Vec<&str> = self.entry.files.iter().map(|f| f.path.as_str()).collect();
+        paths
             .iter()
-            .map(|f| f.path.as_str())
-            .find(|p| {
-                p.to_lowercase()
-                    .rsplit('/')
-                    .next()
-                    .is_some_and(|base| base.contains(&n))
-            })
+            .find(|p| base(p).starts_with(&n))
+            .or_else(|| paths.iter().find(|p| base(p).contains(&n)))
             .map(|p| self.dir.join(p))
     }
 }
@@ -102,36 +106,48 @@ pub fn load(paths: &AppPaths, tier: Tier, threads: usize, demo_mode: bool) -> Re
     ))
 }
 
-#[allow(unused_variables)]
+/// The LLM runs out of process in `dictate-llm-host`, shipped next to the
+/// worker (see `dictate_llm::host` for why it cannot share this process).
 fn load_llm(
     models: &[InstalledModel],
     tier: Tier,
     threads: usize,
     summary: &mut Vec<String>,
 ) -> Option<Box<dyn LlmEngine>> {
-    #[cfg(feature = "llama")]
-    {
+    let loaded = (|| {
         let m = by_role(models, Role::Llm, tier)?;
         let gguf = m.file(".gguf")?;
+        let exe = std::env::current_exe().ok()?;
+        let Some(host) = dictate_llm::host::SubprocessLlm::host_beside(&exe) else {
+            tracing::warn!("LLM host binary not found; using extractive notes");
+            return None;
+        };
         let ctx = if tier == Tier::A { 4096 } else { 8192 };
-        match dictate_llm::llama::LlamaEngine::load(
+        match dictate_llm::host::SubprocessLlm::spawn(
+            &host,
             m.entry.id.clone(),
             &gguf,
             ctx,
             threads as i32,
             0,
         ) {
-            Ok(e) => {
-                summary.push(format!("llm: {}", m.entry.id));
-                return Some(Box::new(e));
-            }
+            Ok(e) => Some((m.entry.id.clone(), e)),
             Err(e) => {
-                tracing::warn!(code = %e.code(), "LLM failed to load; using extractive notes")
+                tracing::warn!(code = %e.code(), "LLM failed to load; using extractive notes");
+                None
             }
         }
+    })();
+    match loaded {
+        Some((id, e)) => {
+            summary.push(format!("llm: {id} (separate process)"));
+            Some(Box::new(e))
+        }
+        None => {
+            summary.push("notes: extractive".into());
+            None
+        }
     }
-    summary.push("notes: extractive".into());
-    None
 }
 
 #[cfg(feature = "sherpa")]
@@ -150,9 +166,7 @@ fn build_sherpa_asr(
             preprocessor: asr_m.file("preprocess"),
             encoder: need(asr_m, "encode")?,
             uncached_decoder: asr_m.file("uncached"),
-            cached_decoder: asr_m
-                .file("cached_decode")
-                .filter(|p| !p.to_string_lossy().contains("uncached")),
+            cached_decoder: asr_m.file("cached_decode"),
             merged_decoder: asr_m.file("merged"),
         },
         "nemo_transducer" => ModelFiles::NemoTransducer {
@@ -254,4 +268,49 @@ fn sherpa_engines(
         llm: None,
         summary: std::mem::take(summary),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::ModelFile;
+
+    #[test]
+    fn file_lookup_prefers_prefix() {
+        let f = |p: &str| ModelFile {
+            path: p.into(),
+            url: String::new(),
+            sha256: String::new(),
+            size: 1,
+        };
+        let m = InstalledModel {
+            entry: ModelEntry {
+                id: "m".into(),
+                version: "1".into(),
+                role: Role::LiveAsr,
+                kind: "moonshine".into(),
+                license: "MIT".into(),
+                tiers: vec![],
+                languages: vec![],
+                files: vec![
+                    f("uncached_decode.int8.onnx"),
+                    f("cached_decode.int8.onnx"),
+                    f("encode.int8.onnx"),
+                    f("Qwen3.gguf"),
+                ],
+            },
+            dir: PathBuf::from("/m"),
+        };
+        assert_eq!(
+            m.file("cached_decode"),
+            Some(PathBuf::from("/m/cached_decode.int8.onnx"))
+        );
+        assert_eq!(
+            m.file("uncached"),
+            Some(PathBuf::from("/m/uncached_decode.int8.onnx"))
+        );
+        assert_eq!(m.file("encode"), Some(PathBuf::from("/m/encode.int8.onnx")));
+        assert_eq!(m.file(".gguf"), Some(PathBuf::from("/m/Qwen3.gguf")));
+        assert_eq!(m.file("joiner"), None);
+    }
 }

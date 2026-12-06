@@ -69,6 +69,10 @@ pub async fn app_status(app: AppHandle, state: State<'_, AppState>) -> Cmd<AppSt
         }
     }
     let locked = state.svc().is_err();
+    if let Ok(svc) = state.svc() {
+        // Onboarding is shown until the user finishes or skips it once.
+        first_run = svc.store()?.setting("onboarded")?.as_deref() != Some("true");
+    }
     Ok(AppStatus {
         version: env!("CARGO_PKG_VERSION"),
         locked,
@@ -109,7 +113,7 @@ fn open_library(
     key: dictate_crypto::Key,
     src: KeySource,
 ) -> Result<()> {
-    let svc = Arc::new(Service::open(AppPaths::new(&state.data_dir), key.clone())?);
+    let svc = Arc::new(Service::open(AppPaths::new(&state.data_dir), key)?);
     let report = svc.on_launch()?;
     *state
         .svc
@@ -117,11 +121,21 @@ fn open_library(
         .map_err(|_| DictateError::Internal("state lock poisoned".into()))? = Some(svc.clone());
     *lock(&state.key_source)? = Some(src);
 
+    restart_queue(app, state, &report.to_finalize)?;
+    let _ = app.emit("launch://report", &report);
+    Ok(())
+}
+
+/// (Re)start the finalisation queue. The worker reads tier, demo mode and
+/// installed models when it starts, so this runs after any of them change.
+/// A job already running in the old worker finishes first.
+fn restart_queue(app: &AppHandle, state: &AppState, enqueue: &[SessionId]) -> Result<()> {
+    let svc = state.svc()?;
     let profile = state.profile()?;
     let cfg = WorkerConfig {
         exe: AppState::worker_exe()?,
         data_dir: state.data_dir.clone(),
-        master_key_hex: hex::encode(key.as_bytes()),
+        master_key_hex: hex::encode(svc.master().as_bytes()),
         tier: state.tier()?,
         threads: profile.worker_threads(false),
         demo_mode: state.demo_mode(),
@@ -130,16 +144,15 @@ fn open_library(
     let queue = FinalizeQueue::spawn(cfg, move |ev| {
         let _ = h.emit("queue://event", &ev);
     });
-    for id in &report.to_finalize {
+    for id in enqueue {
         queue.enqueue(*id);
     }
     *lock(&state.queue)? = Some(queue);
-    let _ = app.emit("launch://report", &report);
     Ok(())
 }
 
 #[tauri::command]
-pub fn set_tier(state: State<'_, AppState>, tier: Option<Tier>) -> Cmd<()> {
+pub fn set_tier(app: AppHandle, state: State<'_, AppState>, tier: Option<Tier>) -> Cmd<()> {
     let svc = state.svc()?;
     let v = match tier {
         Some(Tier::A) => "A",
@@ -148,6 +161,7 @@ pub fn set_tier(state: State<'_, AppState>, tier: Option<Tier>) -> Cmd<()> {
         None => "",
     };
     svc.store()?.set_setting("tier", v)?;
+    restart_queue(&app, &state, &[])?;
     Ok(())
 }
 
@@ -679,6 +693,9 @@ pub async fn install_model(app: AppHandle, state: State<'_, AppState>, id: Strin
     })
     .await;
     lock(&state.installs)?.remove(&id);
+    if res.is_ok() {
+        restart_queue(&app, &state, &[])?;
+    }
     let _ = app.emit(
         "models://done",
         serde_json::json!({ "id": id, "ok": res.is_ok() }),
@@ -695,10 +712,11 @@ pub fn cancel_install(state: State<'_, AppState>, id: String) -> Cmd<()> {
 }
 
 #[tauri::command]
-pub fn remove_model(state: State<'_, AppState>, id: String) -> Cmd<()> {
+pub fn remove_model(app: AppHandle, state: State<'_, AppState>, id: String) -> Cmd<()> {
     let svc = state.svc()?;
     installer::uninstall(&svc.paths, &id)?;
     svc.store()?.audit("user", "model.remove", &id)?;
+    restart_queue(&app, &state, &[])?;
     Ok(())
 }
 
@@ -706,6 +724,7 @@ pub fn remove_model(state: State<'_, AppState>, id: String) -> Cmd<()> {
 
 /// Settings the UI may read and write. Anything else is rejected.
 const SETTINGS: &[&str] = &[
+    "onboarded",
     "language",
     "opus_quality",
     "keep_lossless",
@@ -735,14 +754,24 @@ pub fn get_settings(
 }
 
 #[tauri::command]
-pub fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Cmd<()> {
+pub fn set_setting(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    key: String,
+    value: String,
+) -> Cmd<()> {
     if !setting_allowed(&key) {
         return Err(DictateError::Policy(format!("unknown setting {key}")).into());
     }
     let svc = state.svc()?;
-    let st = svc.store()?;
-    st.set_setting(&key, &value)?;
-    st.audit("user", "setting.change", &key)?;
+    {
+        let st = svc.store()?;
+        st.set_setting(&key, &value)?;
+        st.audit("user", "setting.change", &key)?;
+    }
+    if key == "demo_mode" || key == "tier" {
+        restart_queue(&app, &state, &[])?;
+    }
     Ok(())
 }
 

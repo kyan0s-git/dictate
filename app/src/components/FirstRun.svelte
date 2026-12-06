@@ -3,7 +3,12 @@
   import { api, bytes, errText, on, type CatalogEntry } from "../lib/api";
   import { app } from "../lib/app.svelte";
 
-  let { ondone }: { ondone: () => void } = $props();
+  let { ondone: finish }: { ondone: () => void } = $props();
+
+  async function ondone() {
+    await api.setSetting("onboarded", "true");
+    finish();
+  }
   let catalog = $state<CatalogEntry[]>([]);
   let installing = $state(false);
   let error = $state<string | null>(null);

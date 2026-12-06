@@ -8,6 +8,7 @@
 
 pub mod extractive;
 pub mod grounding;
+pub mod host;
 pub mod notes;
 pub mod prompts;
 pub mod templates;
