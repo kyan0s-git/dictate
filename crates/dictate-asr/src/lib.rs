@@ -38,8 +38,8 @@ pub trait AsrEngine: Send {
         30.0
     }
     /// Whether the model reports per-token times. Without them, words are
-    /// spread over the chunk, so long-form decoding must not merge speech
-    /// across pauses (turn changes happen at pauses).
+    /// spread over the chunk and long-form decoding re-maps them onto the
+    /// chunk's speech so they do not land in pauses.
     fn has_word_timestamps(&self) -> bool {
         true
     }

@@ -47,7 +47,18 @@ pub fn plan_chunks(
     pad_ms: u64,
     barriers_ms: &[u64],
 ) -> Result<Vec<SpeechSpan>> {
-    let spans = vad.detect(pcm)?;
+    Ok(plan(engine, vad, pcm, pad_ms, barriers_ms)?.0)
+}
+
+/// (chunks, VAD speech spans).
+fn plan(
+    engine: &dyn AsrEngine,
+    vad: &mut dyn Vad,
+    pcm: &[f32],
+    pad_ms: u64,
+    barriers_ms: &[u64],
+) -> Result<(Vec<SpeechSpan>, Vec<SpeechSpan>)> {
+    let speech = vad.detect(pcm)?;
     let mut barriers: Vec<usize> = barriers_ms
         .iter()
         .map(|&m| (m as usize * RATE) / 1000)
@@ -56,14 +67,53 @@ pub fn plan_chunks(
     barriers.sort_unstable();
     barriers.dedup();
     let max_len = (engine.max_chunk_secs() * RATE as f32) as usize;
-    Ok(chunk_spans(
-        &spans,
+    let chunks = chunk_spans(
+        &speech,
         pcm.len(),
         max_len.max(RATE),
         (pad_ms as usize * RATE) / 1000,
-        engine.has_word_timestamps(),
+        true,
         &barriers,
-    ))
+    );
+    Ok((chunks, speech))
+}
+
+/// For models without timestamps, words come back spread evenly over the
+/// whole chunk, pauses included. Re-map those times onto the speech inside
+/// the chunk so words do not land in pauses (where seeking would miss them).
+fn squeeze_into_speech(words: &mut [Word], chunk: SpeechSpan, speech: &[SpeechSpan]) {
+    let parts: Vec<(usize, usize)> = speech
+        .iter()
+        .filter_map(|s| {
+            let (a, b) = (s.start.max(chunk.start), s.end.min(chunk.end));
+            (a < b).then_some((a, b))
+        })
+        .collect();
+    let total: usize = parts.iter().map(|(a, b)| b - a).sum();
+    let len = chunk.end - chunk.start;
+    if parts.len() < 2 || total == 0 || len == 0 {
+        return;
+    }
+    // A position exactly at a pause belongs to the next span for a start and
+    // to the previous span for an end.
+    let map = |t_ms: u64, is_end: bool| -> u64 {
+        let rel = ((t_ms as usize * RATE) / 1000)
+            .saturating_sub(chunk.start)
+            .min(len);
+        let mut pos = rel * total / len;
+        for &(a, b) in &parts {
+            if pos < b - a || (is_end && pos == b - a) {
+                return ms(a + pos);
+            }
+            pos -= b - a;
+        }
+        ms(parts.last().map_or(chunk.end, |p| p.1))
+    };
+    for w in words {
+        let start = map(w.start_ms, false);
+        w.end_ms = map(w.end_ms, true).max(start + 1);
+        w.start_ms = start;
+    }
 }
 
 fn ms(sample: usize) -> u64 {
@@ -126,7 +176,8 @@ pub fn transcribe_long(
     prior_words: Vec<Word>,
     mut on_chunk: impl FnMut(usize, usize, &[Word]) -> Result<()>,
 ) -> Result<LongformResult> {
-    let chunks = plan_chunks(engine, vad, pcm, opts.pad_ms, &opts.barriers_ms)?;
+    let (chunks, speech) = plan(engine, vad, pcm, opts.pad_ms, &opts.barriers_ms)?;
+    let spread = !engine.has_word_timestamps();
     let total = chunks.len();
     let mut words = prior_words;
     let mut gaps = Vec::new();
@@ -134,6 +185,9 @@ pub fn transcribe_long(
     let mut attempted = 0usize;
     for (i, span) in chunks.iter().enumerate().skip(opts.resume_from_chunk) {
         let (mut w, g) = decode_with_retry(engine, pcm, *span, decode, 0);
+        if spread {
+            squeeze_into_speech(&mut w, *span, &speech);
+        }
         attempted += 1;
         if w.is_empty() && !g.is_empty() {
             failed_chunks += 1;
@@ -162,6 +216,33 @@ pub fn transcribe_long(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spread_words_skip_pauses() {
+        // Chunk 0-3 s with speech at 0-1 s and 2-3 s: two words spread over
+        // the whole chunk would put the second word in the pause.
+        let mut w = vec![
+            Word::new("a", 0, 1_500, 1.0),
+            Word::new("b", 1_500, 3_000, 1.0),
+        ];
+        let chunk = SpeechSpan {
+            start: 0,
+            end: 3 * RATE,
+        };
+        let speech = [
+            SpeechSpan {
+                start: 0,
+                end: RATE,
+            },
+            SpeechSpan {
+                start: 2 * RATE,
+                end: 3 * RATE,
+            },
+        ];
+        squeeze_into_speech(&mut w, chunk, &speech);
+        assert_eq!((w[0].start_ms, w[0].end_ms), (0, 1_000));
+        assert_eq!((w[1].start_ms, w[1].end_ms), (2_000, 3_000));
+    }
     use crate::mock::ScriptedEngine;
     use dictate_diar::vad::EnergyVad;
 
