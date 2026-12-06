@@ -50,6 +50,7 @@ pub struct SherpaAsr {
     id: String,
     recognizer: sherpa_onnx::OfflineRecognizer,
     max_chunk_s: f32,
+    timestamps: bool,
     supports_hotwords: bool,
 }
 
@@ -67,7 +68,7 @@ impl SherpaAsr {
         mc.tokens = Some(p(tokens)?);
         mc.num_threads = threads;
         mc.provider = Some(provider.to_string());
-        let (max_chunk_s, supports_hotwords) = match files {
+        let (max_chunk_s, supports_hotwords, timestamps) = match files {
             ModelFiles::Moonshine {
                 preprocessor,
                 encoder,
@@ -80,7 +81,8 @@ impl SherpaAsr {
                 mc.moonshine.uncached_decoder = opt(uncached_decoder)?;
                 mc.moonshine.cached_decoder = opt(cached_decoder)?;
                 mc.moonshine.merged_decoder = opt(merged_decoder)?;
-                (20.0, false)
+                // Moonshine is an encoder-decoder without token timestamps.
+                (20.0, false, false)
             }
             ModelFiles::NemoTransducer {
                 encoder,
@@ -92,7 +94,7 @@ impl SherpaAsr {
                 mc.transducer.joiner = Some(p(joiner)?);
                 mc.model_type = Some("nemo_transducer".into());
                 cfg.decoding_method = Some("greedy_search".into());
-                (60.0, false)
+                (60.0, false, true)
             }
             ModelFiles::Whisper { encoder, decoder } => {
                 mc.whisper.encoder = Some(p(encoder)?);
@@ -101,11 +103,11 @@ impl SherpaAsr {
                 mc.whisper.task = Some("transcribe".into());
                 mc.whisper.tail_paddings = -1;
                 mc.whisper.enable_token_timestamps = true;
-                (28.0, false)
+                (28.0, false, true)
             }
             ModelFiles::NemoCtc { model } => {
                 mc.nemo_ctc.model = Some(p(model)?);
-                (60.0, false)
+                (60.0, false, true)
             }
         };
         let recognizer = sherpa_onnx::OfflineRecognizer::create(&cfg).ok_or_else(|| {
@@ -116,6 +118,7 @@ impl SherpaAsr {
             recognizer,
             max_chunk_s,
             supports_hotwords,
+            timestamps,
         })
     }
 }
@@ -127,6 +130,9 @@ impl AsrEngine for SherpaAsr {
 
     fn max_chunk_secs(&self) -> f32 {
         self.max_chunk_s
+    }
+    fn has_word_timestamps(&self) -> bool {
+        self.timestamps
     }
 
     fn transcribe(

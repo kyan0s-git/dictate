@@ -1363,7 +1363,6 @@ dependencies = [
  "dictate-core",
  "serde",
  "sherpa-onnx",
- "tracing",
 ]
 
 [[package]]

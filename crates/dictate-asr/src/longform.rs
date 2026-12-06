@@ -48,6 +48,7 @@ pub fn plan_chunks(
         pcm.len(),
         max_len.max(RATE),
         (pad_ms as usize * RATE) / 1000,
+        engine.has_word_timestamps(),
     ))
 }
 

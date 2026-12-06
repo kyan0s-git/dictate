@@ -16,7 +16,6 @@ sherpa = ["dep:sherpa-onnx"]
 dictate-core.workspace = true
 dictate-align.workspace = true
 serde.workspace = true
-tracing.workspace = true
 sherpa-onnx = { version = "2", optional = true }
 
 [lints]

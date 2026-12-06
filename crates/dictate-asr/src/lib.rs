@@ -37,6 +37,12 @@ pub trait AsrEngine: Send {
     fn max_chunk_secs(&self) -> f32 {
         30.0
     }
+    /// Whether the model reports per-token times. Without them, words are
+    /// spread over the chunk, so long-form decoding must not merge speech
+    /// across pauses (turn changes happen at pauses).
+    fn has_word_timestamps(&self) -> bool {
+        true
+    }
     /// Transcribe 16 kHz mono audio. Word times are absolute: `offset_ms` is
     /// added to model-relative times.
     fn transcribe(

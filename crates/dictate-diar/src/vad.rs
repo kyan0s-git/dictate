@@ -88,33 +88,49 @@ impl Vad for EnergyVad {
     }
 }
 
-/// Merge speech spans into ASR chunks of at most `max_len` samples, cutting
-/// only at pauses, with `pad` samples of context on each side.
+/// Turn speech spans into ASR chunks of at most `max_len` samples, with
+/// `pad` samples of context on each side.
+///
+/// With `merge` set, neighbouring spans separated by a short pause are
+/// merged (cutting only at pauses), which gives timestamped models more
+/// context. Without it every span is its own chunk, and when two padded
+/// spans would overlap they are cut at the middle of the pause, so no audio
+/// is decoded twice.
 pub fn chunk_spans(
     spans: &[SpeechSpan],
     total: usize,
     max_len: usize,
     pad: usize,
+    merge: bool,
 ) -> Vec<SpeechSpan> {
     let mut out: Vec<SpeechSpan> = Vec::new();
+    let mut prev_end: Option<usize> = None;
     for sp in spans {
-        let s = sp.start.saturating_sub(pad);
+        let mut s = sp.start.saturating_sub(pad);
         let e = (sp.end + pad).min(total);
-        match out.last_mut() {
-            Some(last) if e - last.start <= max_len && s <= last.end + pad * 4 => last.end = e,
-            _ => {
-                // Split over-long single spans.
-                let mut cs = s;
-                while e - cs > max_len {
-                    out.push(SpeechSpan {
-                        start: cs,
-                        end: cs + max_len,
-                    });
-                    cs += max_len;
-                }
-                out.push(SpeechSpan { start: cs, end: e });
+        if let (Some(last), Some(pe)) = (out.last_mut(), prev_end) {
+            if merge && e - last.start <= max_len && s <= last.end + pad * 4 {
+                last.end = e;
+                prev_end = Some(sp.end);
+                continue;
+            }
+            if s < last.end {
+                let mid = pe + sp.start.saturating_sub(pe) / 2;
+                last.end = last.end.min(mid.max(last.start + 1));
+                s = s.max(last.end);
             }
         }
+        // Split over-long single spans.
+        let mut cs = s;
+        while e - cs > max_len {
+            out.push(SpeechSpan {
+                start: cs,
+                end: cs + max_len,
+            });
+            cs += max_len;
+        }
+        out.push(SpeechSpan { start: cs, end: e });
+        prev_end = Some(sp.end);
     }
     out
 }
@@ -152,8 +168,51 @@ mod tests {
                 end: 2_000,
             },
         ];
-        let c = chunk_spans(&spans, 2_000, 500, 10);
+        let c = chunk_spans(&spans, 2_000, 500, 10, true);
         assert!(c.iter().all(|s| s.end - s.start <= 500));
         assert_eq!(c[0], SpeechSpan { start: 0, end: 310 });
+    }
+
+    #[test]
+    fn unmerged_chunks_split_close_pauses_without_overlap() {
+        let spans = [
+            SpeechSpan {
+                start: 100,
+                end: 400,
+            },
+            // 40-sample pause: padded spans would overlap.
+            SpeechSpan {
+                start: 440,
+                end: 800,
+            },
+            SpeechSpan {
+                start: 1_000,
+                end: 1_200,
+            },
+        ];
+        let c = chunk_spans(&spans, 2_000, 500, 50, false);
+        assert_eq!(c.len(), 3, "{c:?}");
+        assert_eq!(
+            c[0],
+            SpeechSpan {
+                start: 50,
+                end: 420
+            }
+        );
+        assert_eq!(
+            c[1],
+            SpeechSpan {
+                start: 420,
+                end: 850
+            }
+        );
+        assert_eq!(
+            c[2],
+            SpeechSpan {
+                start: 950,
+                end: 1_250
+            }
+        );
+        assert!(c.windows(2).all(|w| w[0].end <= w[1].start));
     }
 }
