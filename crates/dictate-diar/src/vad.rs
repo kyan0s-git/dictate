@@ -96,20 +96,49 @@ impl Vad for EnergyVad {
 /// context. Without it every span is its own chunk, and when two padded
 /// spans would overlap they are cut at the middle of the pause, so no audio
 /// is decoded twice.
+///
+/// `barriers` (sorted sample positions, e.g. speaker changes) are never
+/// crossed: spans are split at them, chunks are not merged across them and
+/// padding stops at them.
 pub fn chunk_spans(
     spans: &[SpeechSpan],
     total: usize,
     max_len: usize,
     pad: usize,
     merge: bool,
+    barriers: &[usize],
 ) -> Vec<SpeechSpan> {
+    let mut pieces: Vec<SpeechSpan> = Vec::new();
+    for sp in spans {
+        let mut s = sp.start;
+        let first = barriers.partition_point(|&b| b <= s);
+        for &b in barriers[first..].iter().take_while(|&&b| b < sp.end) {
+            pieces.push(SpeechSpan { start: s, end: b });
+            s = b;
+        }
+        pieces.push(SpeechSpan {
+            start: s,
+            end: sp.end,
+        });
+    }
+
     let mut out: Vec<SpeechSpan> = Vec::new();
     let mut prev_end: Option<usize> = None;
-    for sp in spans {
-        let mut s = sp.start.saturating_sub(pad);
-        let e = (sp.end + pad).min(total);
+    for sp in &pieces {
+        let i = barriers.partition_point(|&b| b <= sp.start);
+        let lo = if i > 0 { barriers[i - 1] } else { 0 };
+        let hi = barriers[barriers.partition_point(|&b| b < sp.end)..]
+            .first()
+            .copied()
+            .unwrap_or(total)
+            .min(total);
+        let mut s = sp.start.saturating_sub(pad).max(lo);
+        let e = (sp.end + pad).min(hi);
         if let (Some(last), Some(pe)) = (out.last_mut(), prev_end) {
-            if merge && e - last.start <= max_len && s <= last.end + pad * 4 {
+            let blocked = barriers[barriers.partition_point(|&b| b < pe)..]
+                .first()
+                .is_some_and(|&b| b <= sp.start);
+            if merge && !blocked && e - last.start <= max_len && s <= last.end + pad * 4 {
                 last.end = e;
                 prev_end = Some(sp.end);
                 continue;
@@ -168,7 +197,7 @@ mod tests {
                 end: 2_000,
             },
         ];
-        let c = chunk_spans(&spans, 2_000, 500, 10, true);
+        let c = chunk_spans(&spans, 2_000, 500, 10, true, &[]);
         assert!(c.iter().all(|s| s.end - s.start <= 500));
         assert_eq!(c[0], SpeechSpan { start: 0, end: 310 });
     }
@@ -190,7 +219,7 @@ mod tests {
                 end: 1_200,
             },
         ];
-        let c = chunk_spans(&spans, 2_000, 500, 50, false);
+        let c = chunk_spans(&spans, 2_000, 500, 50, false, &[]);
         assert_eq!(c.len(), 3, "{c:?}");
         assert_eq!(
             c[0],
@@ -214,5 +243,49 @@ mod tests {
             }
         );
         assert!(c.windows(2).all(|w| w[0].end <= w[1].start));
+    }
+
+    #[test]
+    fn barriers_split_spans_and_block_merging() {
+        let spans = [
+            SpeechSpan {
+                start: 100,
+                end: 400,
+            },
+            SpeechSpan {
+                start: 500,
+                end: 900,
+            },
+            SpeechSpan {
+                start: 1_000,
+                end: 1_200,
+            },
+        ];
+        // Speaker change inside the second span, at 700.
+        let c = chunk_spans(&spans, 2_000, 1_500, 50, true, &[700]);
+        assert_eq!(
+            c,
+            vec![
+                SpeechSpan {
+                    start: 50,
+                    end: 700
+                },
+                SpeechSpan {
+                    start: 700,
+                    end: 1_250
+                },
+            ]
+        );
+        // Change in the pause between the first two spans.
+        let c = chunk_spans(&spans, 2_000, 1_500, 50, true, &[450]);
+        assert_eq!(
+            c[0],
+            SpeechSpan {
+                start: 50,
+                end: 450
+            }
+        );
+        assert_eq!(c[1].start, 450);
+        assert_eq!(c.len(), 2);
     }
 }

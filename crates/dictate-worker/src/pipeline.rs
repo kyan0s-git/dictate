@@ -27,7 +27,8 @@ use dictate_store::{JobStatus, NoteItemRow, Store};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-pub const STAGES: &[&str] = &["asr", "diarize", "align", "notes", "transcode"];
+/// Diarization runs first so ASR chunks can be cut at speaker changes.
+pub const STAGES: &[&str] = &["diarize", "asr", "align", "notes", "transcode"];
 
 pub trait ProgressSink {
     fn progress(&mut self, stage: &str, done: usize, total: usize);
@@ -120,6 +121,37 @@ fn ms_ranges_to_turns(r: &[(u64, u64)], sp: SpeakerId) -> Vec<SpeakerTurn> {
         .collect()
 }
 
+/// Speaker-change times for one channel's ASR chunking: the middle of the
+/// pause between two speakers' turns, or the start of the new turn when they
+/// overlap. The mic channel in channel-aware mode is a single speaker.
+fn asr_barriers(diar: &DiarCheckpoint, channel: usize, channel_aware: bool) -> Vec<u64> {
+    if channel_aware && channel == 0 {
+        return Vec::new();
+    }
+    let mut turns: Vec<&SpeakerTurn> = diar
+        .turns
+        .iter()
+        .filter(|t| !channel_aware || t.speaker != YOU)
+        .collect();
+    turns.sort_by_key(|t| t.start_ms);
+    speaker_changes(&turns)
+}
+
+fn speaker_changes(turns: &[&SpeakerTurn]) -> Vec<u64> {
+    turns
+        .windows(2)
+        .filter(|w| w[0].speaker != w[1].speaker)
+        .map(|w| {
+            let (end, start) = (w[0].end_ms, w[1].start_ms);
+            if start > end {
+                end + (start - end) / 2
+            } else {
+                start
+            }
+        })
+        .collect()
+}
+
 fn job_done(store: &Store, id: SessionId, stage: &str) -> Result<Option<Option<Vec<u8>>>> {
     Ok(store
         .jobs(id)?
@@ -200,91 +232,6 @@ fn run_stages(
         hotwords: vocab_terms.clone(),
     };
 
-    // ---- ASR ---------------------------------------------------------------
-    let fail = |store: &Store, stage: &str, e: &DictateError| {
-        let _ = store.upsert_job(
-            id,
-            stage,
-            JobStatus::Failed,
-            None,
-            Some(&e.code().to_string()),
-        );
-    };
-    let asr_cp: AsrCheckpoint = match job_done(store, id, "asr")? {
-        Some(Some(cp)) => {
-            sink.stage_done("asr", true, None);
-            dec(&cp)?
-        }
-        _ => {
-            let prev = store
-                .jobs(id)?
-                .into_iter()
-                .find(|j| j.stage == "asr")
-                .and_then(|j| j.checkpoint);
-            let mut cp: AsrCheckpoint = prev.as_deref().map(dec).transpose()?.unwrap_or_default();
-            if cp.done {
-                cp = AsrCheckpoint::default(); // explicit re-run
-            }
-            cp.words.resize(audio.len(), Vec::new());
-            store.upsert_job(id, "asr", JobStatus::Running, None, None)?;
-            let res = (|| -> Result<()> {
-                for ch in cp.channel..audio.len() {
-                    let opts = LongformOptions {
-                        resume_from_chunk: if ch == cp.channel { cp.next_chunk } else { 0 },
-                        ..Default::default()
-                    };
-                    let prior = std::mem::take(&mut cp.words[ch]);
-                    let mut save_err = None;
-                    let r = transcribe_long(
-                        engines.asr.as_mut(),
-                        engines.vad.as_mut(),
-                        &audio[ch],
-                        &decode,
-                        &opts,
-                        prior,
-                        |done, total, words| {
-                            let snapshot = AsrCheckpoint {
-                                channel: ch,
-                                next_chunk: done,
-                                words: {
-                                    let mut w = cp.words.clone();
-                                    w[ch] = words.to_vec();
-                                    w
-                                },
-                                gaps: cp.gaps.clone(),
-                                done: false,
-                            };
-                            if let Err(e) = enc(&snapshot).and_then(|b| {
-                                store.upsert_job(id, "asr", JobStatus::Running, Some(&b), None)
-                            }) {
-                                save_err = Some(e);
-                            }
-                            // Report progress only once the checkpoint is durable.
-                            sink.progress("asr", done + ch * total, total * audio.len());
-                            Ok(())
-                        },
-                    )?;
-                    if let Some(e) = save_err {
-                        return Err(e);
-                    }
-                    cp.words[ch] = r.words;
-                    cp.gaps.extend(r.gaps);
-                    cp.channel = ch + 1;
-                    cp.next_chunk = 0;
-                }
-                Ok(())
-            })();
-            if let Err(e) = res {
-                fail(store, "asr", &e);
-                return Err(e);
-            }
-            cp.done = true;
-            store.upsert_job(id, "asr", JobStatus::Done, Some(&enc(&cp)?), None)?;
-            sink.stage_done("asr", false, Some(format!("{} gaps", cp.gaps.len())));
-            cp
-        }
-    };
-
     // ---- Diarization ---------------------------------------------------------
     let diar: DiarCheckpoint = match job_done(store, id, "diarize")? {
         Some(Some(cp)) => {
@@ -347,6 +294,92 @@ fn run_stages(
             };
             store.upsert_job(id, "diarize", JobStatus::Done, Some(&enc(&cp)?), None)?;
             sink.stage_done("diarize", false, Some(format!("{} turns", cp.turns.len())));
+            cp
+        }
+    };
+
+    // ---- ASR ---------------------------------------------------------------
+    let fail = |store: &Store, stage: &str, e: &DictateError| {
+        let _ = store.upsert_job(
+            id,
+            stage,
+            JobStatus::Failed,
+            None,
+            Some(&e.code().to_string()),
+        );
+    };
+    let asr_cp: AsrCheckpoint = match job_done(store, id, "asr")? {
+        Some(Some(cp)) => {
+            sink.stage_done("asr", true, None);
+            dec(&cp)?
+        }
+        _ => {
+            let prev = store
+                .jobs(id)?
+                .into_iter()
+                .find(|j| j.stage == "asr")
+                .and_then(|j| j.checkpoint);
+            let mut cp: AsrCheckpoint = prev.as_deref().map(dec).transpose()?.unwrap_or_default();
+            if cp.done {
+                cp = AsrCheckpoint::default(); // explicit re-run
+            }
+            cp.words.resize(audio.len(), Vec::new());
+            store.upsert_job(id, "asr", JobStatus::Running, None, None)?;
+            let res = (|| -> Result<()> {
+                for ch in cp.channel..audio.len() {
+                    let opts = LongformOptions {
+                        resume_from_chunk: if ch == cp.channel { cp.next_chunk } else { 0 },
+                        barriers_ms: asr_barriers(&diar, ch, channel_aware),
+                        ..Default::default()
+                    };
+                    let prior = std::mem::take(&mut cp.words[ch]);
+                    let mut save_err = None;
+                    let r = transcribe_long(
+                        engines.asr.as_mut(),
+                        engines.vad.as_mut(),
+                        &audio[ch],
+                        &decode,
+                        &opts,
+                        prior,
+                        |done, total, words| {
+                            let snapshot = AsrCheckpoint {
+                                channel: ch,
+                                next_chunk: done,
+                                words: {
+                                    let mut w = cp.words.clone();
+                                    w[ch] = words.to_vec();
+                                    w
+                                },
+                                gaps: cp.gaps.clone(),
+                                done: false,
+                            };
+                            if let Err(e) = enc(&snapshot).and_then(|b| {
+                                store.upsert_job(id, "asr", JobStatus::Running, Some(&b), None)
+                            }) {
+                                save_err = Some(e);
+                            }
+                            // Report progress only once the checkpoint is durable.
+                            sink.progress("asr", done + ch * total, total * audio.len());
+                            Ok(())
+                        },
+                    )?;
+                    if let Some(e) = save_err {
+                        return Err(e);
+                    }
+                    cp.words[ch] = r.words;
+                    cp.gaps.extend(r.gaps);
+                    cp.channel = ch + 1;
+                    cp.next_chunk = 0;
+                }
+                Ok(())
+            })();
+            if let Err(e) = res {
+                fail(store, "asr", &e);
+                return Err(e);
+            }
+            cp.done = true;
+            store.upsert_job(id, "asr", JobStatus::Done, Some(&enc(&cp)?), None)?;
+            sink.stage_done("asr", false, Some(format!("{} gaps", cp.gaps.len())));
             cp
         }
     };

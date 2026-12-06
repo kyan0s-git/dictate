@@ -14,6 +14,10 @@ pub struct LongformOptions {
     pub resume_from_chunk: usize,
     /// Apply hallucination guards.
     pub guards: bool,
+    /// Times (ms) chunks must not span, e.g. speaker changes from
+    /// diarization: one speaker per chunk keeps models from skipping the
+    /// other speaker and keeps spread word times on the right side.
+    pub barriers_ms: Vec<u64>,
 }
 
 impl Default for LongformOptions {
@@ -22,6 +26,7 @@ impl Default for LongformOptions {
             pad_ms: 200,
             resume_from_chunk: 0,
             guards: true,
+            barriers_ms: Vec::new(),
         }
     }
 }
@@ -40,8 +45,16 @@ pub fn plan_chunks(
     vad: &mut dyn Vad,
     pcm: &[f32],
     pad_ms: u64,
+    barriers_ms: &[u64],
 ) -> Result<Vec<SpeechSpan>> {
     let spans = vad.detect(pcm)?;
+    let mut barriers: Vec<usize> = barriers_ms
+        .iter()
+        .map(|&m| (m as usize * RATE) / 1000)
+        .filter(|&b| b > 0 && b < pcm.len())
+        .collect();
+    barriers.sort_unstable();
+    barriers.dedup();
     let max_len = (engine.max_chunk_secs() * RATE as f32) as usize;
     Ok(chunk_spans(
         &spans,
@@ -49,6 +62,7 @@ pub fn plan_chunks(
         max_len.max(RATE),
         (pad_ms as usize * RATE) / 1000,
         engine.has_word_timestamps(),
+        &barriers,
     ))
 }
 
@@ -112,7 +126,7 @@ pub fn transcribe_long(
     prior_words: Vec<Word>,
     mut on_chunk: impl FnMut(usize, usize, &[Word]) -> Result<()>,
 ) -> Result<LongformResult> {
-    let chunks = plan_chunks(engine, vad, pcm, opts.pad_ms)?;
+    let chunks = plan_chunks(engine, vad, pcm, opts.pad_ms, &opts.barriers_ms)?;
     let total = chunks.len();
     let mut words = prior_words;
     let mut gaps = Vec::new();
