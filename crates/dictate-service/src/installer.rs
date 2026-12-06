@@ -315,6 +315,7 @@ mod tests {
             role: Role::Vad,
             kind: "silero".into(),
             license: "MIT".into(),
+            attribution: None,
             tiers: vec![dictate_core::Tier::A],
             languages: vec![],
             files: vec![ModelFile {
@@ -372,6 +373,21 @@ mod tests {
     #[test]
     fn bundled_manifest_parses() -> Result<()> {
         assert!(bundled_manifest()?.models.len() >= 5);
+        Ok(())
+    }
+
+    #[test]
+    fn attribution_licences_carry_attribution() -> Result<()> {
+        for m in bundled_manifest()?.models {
+            if m.license.starts_with("CC-BY") {
+                let a = m.attribution.unwrap_or_default();
+                assert!(
+                    a.contains(&m.license) && a.contains("http"),
+                    "{} needs a CC-BY attribution with licence and source",
+                    m.id
+                );
+            }
+        }
         Ok(())
     }
 }

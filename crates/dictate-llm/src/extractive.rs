@@ -214,6 +214,7 @@ pub fn notes(segments: &[Segment], template: &Template, top_k: usize) -> NoteDoc
         sections,
         generator: "extractive".into(),
         dropped_unsupported: 0,
+        summary_dropped: 0,
     }
 }
 

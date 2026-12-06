@@ -243,6 +243,9 @@
         </div>
         {#if d.note.body.title}<h2>{d.note.body.title}</h2>{/if}
         <p>{d.note.body.summary}</p>
+        {#if (d.note.body.summary_dropped ?? 0) + d.note.body.dropped_unsupported > 0}
+          <p class="small muted">Removed as not supported by the transcript: {d.note.body.dropped_unsupported} note item(s), {d.note.body.summary_dropped ?? 0} summary sentence(s).</p>
+        {/if}
         {#each d.note.body.sections.filter((s) => s.items.length) as sec (sec.key)}
           <h3>{sec.title}</h3>
           <ul>

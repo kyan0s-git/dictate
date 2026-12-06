@@ -39,6 +39,10 @@ pub struct ModelEntry {
     /// pyannote, speaker_embedding, gtcrn, gguf …
     pub kind: String,
     pub license: String,
+    /// Credit the licence requires (CC-BY: creator, title, source, licence
+    /// and changes), shown in Settings → About.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<String>,
     pub tiers: Vec<Tier>,
     pub languages: Vec<String>,
     pub files: Vec<ModelFile>,
@@ -169,6 +173,7 @@ mod tests {
             role: Role::Vad,
             kind: "silero".into(),
             license: "MIT".into(),
+            attribution: None,
             tiers: vec![Tier::A],
             languages: vec![],
             files: vec![ModelFile {

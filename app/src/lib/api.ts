@@ -50,7 +50,7 @@ export interface TranscriptDoc { language: string | null; model_ids: string[]; s
 
 export interface NoteItem { text: string; citations: number[]; verified: boolean }
 export interface NoteSection { key: string; title: string; items: NoteItem[] }
-export interface NoteDoc { template: string; title: string | null; summary: string; sections: NoteSection[]; generator: string; dropped_unsupported: number }
+export interface NoteDoc { template: string; title: string | null; summary: string; sections: NoteSection[]; generator: string; dropped_unsupported: number; summary_dropped?: number }
 
 export interface JobRow { stage: string; status: "pending" | "running" | "done" | "failed" | "skipped"; attempt: number; error_code: string | null }
 
@@ -68,7 +68,7 @@ export interface SessionDetail {
 export interface SearchHit { session_id: string; session_title: string; seg_id: number; start_ms: number; snippet: string }
 export interface Device { name: string; is_default: boolean; is_loopback: boolean }
 export interface CatalogEntry {
-  id: string; version: string; role: string; kind: string; license: string;
+  id: string; version: string; role: string; kind: string; license: string; attribution?: string;
   tiers: Tier[]; languages: string[]; size: number;
   installed: boolean; recommended: boolean; installing: boolean;
 }

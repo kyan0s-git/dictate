@@ -14,10 +14,20 @@ pub struct LongformOptions {
     pub resume_from_chunk: usize,
     /// Apply hallucination guards.
     pub guards: bool,
-    /// Times (ms) chunks must not span, e.g. speaker changes from
-    /// diarization: one speaker per chunk keeps models from skipping the
-    /// other speaker and keeps spread word times on the right side.
-    pub barriers_ms: Vec<u64>,
+    /// Times chunks must not span, e.g. speaker changes from diarization:
+    /// one speaker per chunk keeps models from skipping the other speaker.
+    pub barriers: Vec<Barrier>,
+}
+
+/// A place a chunk should not span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Barrier {
+    pub ms: u64,
+    /// The diarizer saw a gap between the two turns, so the cut is safe
+    /// even where the VAD hears continuous sound (background talkers fill
+    /// the pause). Soft barriers (e.g. the start of an overlapping turn)
+    /// are dropped when no VAD pause is near.
+    pub hard: bool,
 }
 
 impl Default for LongformOptions {
@@ -26,7 +36,7 @@ impl Default for LongformOptions {
             pad_ms: 200,
             resume_from_chunk: 0,
             guards: true,
-            barriers_ms: Vec::new(),
+            barriers: Vec::new(),
         }
     }
 }
@@ -45,9 +55,9 @@ pub fn plan_chunks(
     vad: &mut dyn Vad,
     pcm: &[f32],
     pad_ms: u64,
-    barriers_ms: &[u64],
+    barriers: &[Barrier],
 ) -> Result<Vec<SpeechSpan>> {
-    Ok(plan(engine, vad, pcm, pad_ms, barriers_ms)?.0)
+    Ok(plan(engine, vad, pcm, pad_ms, barriers)?.0)
 }
 
 /// (chunks, VAD speech spans).
@@ -56,11 +66,11 @@ fn plan(
     vad: &mut dyn Vad,
     pcm: &[f32],
     pad_ms: u64,
-    barriers_ms: &[u64],
+    barriers: &[Barrier],
 ) -> Result<(Vec<SpeechSpan>, Vec<SpeechSpan>)> {
     let speech = vad.detect(pcm)?;
     let barriers = if engine.prefers_single_speaker_chunks() {
-        snap_to_pauses(barriers_ms, &speech, RATE)
+        snap_to_pauses(barriers, &speech, RATE)
     } else {
         Vec::new()
     };
@@ -76,16 +86,16 @@ fn plan(
     Ok((chunks, speech))
 }
 
-/// Move each barrier (ms) into the nearest pause between speech spans, at
-/// most one second away, and drop it if there is none: cutting inside
-/// speech (overlap, or an imprecise diarizer boundary) costs more accuracy
-/// than it saves. Returns sorted, unique sample positions.
-fn snap_to_pauses(barriers_ms: &[u64], speech: &[SpeechSpan], rate: usize) -> Vec<usize> {
+/// Move each barrier into the nearest pause between speech spans, at most
+/// one second away. With no pause near, a hard barrier stays where it is
+/// and a soft one is dropped: cutting inside overlapped speech costs more
+/// accuracy than it saves. Returns sorted, unique sample positions.
+fn snap_to_pauses(barriers: &[Barrier], speech: &[SpeechSpan], rate: usize) -> Vec<usize> {
     let max_shift = rate; // 1 s
-    let mut out: Vec<usize> = barriers_ms
+    let mut out: Vec<usize> = barriers
         .iter()
-        .filter_map(|&m| {
-            let b = (m as usize * rate) / 1000;
+        .filter_map(|bar| {
+            let b = (bar.ms as usize * rate) / 1000;
             speech
                 .windows(2)
                 .filter(|w| w[1].start > w[0].end)
@@ -93,6 +103,7 @@ fn snap_to_pauses(barriers_ms: &[u64], speech: &[SpeechSpan], rate: usize) -> Ve
                 .filter(|&(a, z)| b + max_shift >= a && b <= z + max_shift)
                 .min_by_key(|&(a, z)| if b < a { a - b } else { b.saturating_sub(z) })
                 .map(|(a, z)| a + (z - a) / 2)
+                .or(bar.hard.then_some(b))
         })
         .collect();
     out.sort_unstable();
@@ -198,7 +209,7 @@ pub fn transcribe_long(
     prior_words: Vec<Word>,
     mut on_chunk: impl FnMut(usize, usize, &[Word]) -> Result<()>,
 ) -> Result<LongformResult> {
-    let (chunks, speech) = plan(engine, vad, pcm, opts.pad_ms, &opts.barriers_ms)?;
+    let (chunks, speech) = plan(engine, vad, pcm, opts.pad_ms, &opts.barriers)?;
     let spread = !engine.has_word_timestamps();
     let total = chunks.len();
     let mut words = prior_words;
@@ -262,11 +273,22 @@ mod tests {
         // 1.4 s: inside the 1.0-1.5 s pause -> its middle (1.25 s).
         // 0.4 s: inside speech, pause 0.6 s away -> snapped.
         // 4.5 s: inside speech, nearest pause 1.4 s away -> dropped.
-        let b = snap_to_pauses(&[1_400, 400, 4_500], &speech, 16_000);
+        let soft = |ms| Barrier { ms, hard: false };
+        let b = snap_to_pauses(&[soft(1_400), soft(400), soft(4_500)], &speech, 16_000);
         assert_eq!(b, vec![20_000]);
         // 3.2 s is 0.2 s from the short 3.0-3.06 s pause.
-        let b = snap_to_pauses(&[3_200], &speech, 16_000);
+        let b = snap_to_pauses(&[soft(3_200)], &speech, 16_000);
         assert_eq!(b, vec![48_500]);
+        // A hard barrier with no pause near stays put.
+        let b = snap_to_pauses(
+            &[Barrier {
+                ms: 4_500,
+                hard: true,
+            }],
+            &speech,
+            16_000,
+        );
+        assert_eq!(b, vec![72_000]);
     }
 
     #[test]

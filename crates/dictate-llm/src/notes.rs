@@ -35,6 +35,10 @@ pub struct NoteDoc {
     pub generator: String,
     /// Items dropped by the grounding check (kept for transparency/debug counts).
     pub dropped_unsupported: usize,
+    /// Summary sentences dropped because the verified notes and their cited
+    /// transcript did not support them.
+    #[serde(default)]
+    pub summary_dropped: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -154,9 +158,18 @@ pub fn generate_notes(
 
     // Summary from merged, verified items only.
     let mut merged = String::new();
+    let mut evidence = String::new();
     for s in &sections {
         for it in s.items.iter().filter(|i| i.verified) {
             merged.push_str(&format!("- [{}] {}\n", s.title, it.text));
+            evidence.push_str(&it.text);
+            evidence.push('\n');
+            for c in &it.citations {
+                if let Some(t) = seg_text.get(c) {
+                    evidence.push_str(t);
+                    evidence.push('\n');
+                }
+            }
         }
     }
     let (summary, title) = if merged.is_empty() {
@@ -177,6 +190,12 @@ pub fn generate_notes(
             None => (out.trim().to_string(), None),
         }
     };
+    let (summary, summary_dropped) = if merged.is_empty() {
+        (summary, 0)
+    } else {
+        ground_summary(&summary, &evidence, &sections)
+    };
+    let title = title.filter(|t| grounding::check(t, &evidence, 0.0).entities_ok);
     progress(total, total);
     Ok(NoteDoc {
         template: input.template.id.clone(),
@@ -185,7 +204,66 @@ pub fn generate_notes(
         sections,
         generator: format!("llm:{}", llm.id()),
         dropped_unsupported: dropped,
+        summary_dropped,
     })
+}
+
+/// Minimum share of a summary sentence's content words found in the
+/// evidence. Lower than for items: a summary paraphrases and connects.
+const SUMMARY_MIN_SUPPORT: f32 = 0.4;
+
+/// Keep only summary sentences whose names and numbers appear in the
+/// evidence (verified items plus their cited segments) and whose content
+/// mostly does. If none survive, fall back to the first verified items.
+/// Returns (summary, sentences dropped).
+fn ground_summary(summary: &str, evidence: &str, sections: &[NoteSection]) -> (String, usize) {
+    let mut kept = Vec::new();
+    let mut dropped = 0;
+    for s in split_sentences(summary) {
+        let g = grounding::check(s, evidence, SUMMARY_MIN_SUPPORT);
+        if g.verified {
+            kept.push(s);
+        } else {
+            tracing::debug!(
+                support = g.support,
+                entities_ok = g.entities_ok,
+                "summary sentence unsupported"
+            );
+            dropped += 1;
+        }
+    }
+    if !kept.is_empty() {
+        return (kept.join(" "), dropped);
+    }
+    let fallback: Vec<String> = sections
+        .iter()
+        .flat_map(|s| s.items.iter().filter(|i| i.verified))
+        .take(2)
+        .map(|i| {
+            let t = i.text.trim_end_matches(['.', ';']);
+            format!("{t}.")
+        })
+        .collect();
+    (fallback.join(" "), dropped)
+}
+
+/// Sentences, split after ., ! or ? followed by whitespace.
+fn split_sentences(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let b = s.as_bytes();
+    for i in 0..b.len() {
+        if matches!(b[i], b'.' | b'!' | b'?') && b.get(i + 1).is_some_and(u8::is_ascii_whitespace) {
+            out.push(s[start..=i].trim());
+            start = i + 1;
+        }
+    }
+    let rest = s[start..].trim();
+    if !rest.is_empty() {
+        out.push(rest);
+    }
+    out.retain(|x| !x.is_empty());
+    out
 }
 
 fn reduce(
@@ -369,8 +447,38 @@ mod tests {
         assert_eq!(actions.len(), 1, "invented item dropped");
         assert_eq!(doc.dropped_unsupported, 3);
         assert_eq!(doc.title.as_deref(), Some("Beta launch"));
+        assert_eq!(doc.summary, "The team agreed to ship the beta on Friday.");
+        assert_eq!(doc.summary_dropped, 0);
         assert!(doc.to_markdown(&|_| Some(61_000)).contains("(01:01)"));
         Ok(())
+    }
+
+    #[test]
+    fn summary_sentences_must_be_grounded() {
+        let sections = vec![NoteSection {
+            key: "decisions".into(),
+            title: "Decisions".into(),
+            items: vec![NoteItem {
+                text: "Ship the beta on Friday".into(),
+                citations: vec![0],
+                verified: true,
+            }],
+        }];
+        let ev = "Ship the beta on Friday\nWe agreed to ship the beta on Friday.";
+        let (s, d) = ground_summary(
+            "The team agreed to ship the beta on Friday. Revenue grew 40% under Tom. The launch was well received by customers overall.",
+            ev,
+            &sections,
+        );
+        assert_eq!(s, "The team agreed to ship the beta on Friday.");
+        assert_eq!(d, 2);
+        // Nothing survives: fall back to the verified items.
+        let (s, d) = ground_summary("Revenue grew 40%.", ev, &sections);
+        assert_eq!((s.as_str(), d), ("Ship the beta on Friday.", 1));
+        assert_eq!(
+            split_sentences("A b. C d? e 3.5 f"),
+            vec!["A b.", "C d?", "e 3.5 f"]
+        );
     }
 
     #[test]

@@ -7,7 +7,8 @@ Parquet shards: https://huggingface.co/datasets/openslr/librispeech_asr
 (all/test.clean/0000.parquet, all/test.other/0000.parquet).
 
 Writes <out>/<case>.<ext> audio, <case>.txt (reference words),
-<case>.turns.json (reference speaker turns, dictate-bench `der` format)
+<case>.turns.json (reference speaker turns, dictate-bench `der` format,
+trimmed to speech: see speech_bounds)
 and manifest.json. Selection is random but seeded, so sets are reproducible.
 
 Needs: pyarrow, numpy, soundfile, and ffmpeg for the MP3 case.
@@ -38,6 +39,20 @@ def pcm(row):
     return a
 
 
+def speech_bounds(a, floor_db=-35.0):
+    """(start, end) seconds of `a` without leading/trailing silence: the first
+    and last 20 ms frame within `floor_db` of the loudest frame. LibriSpeech
+    utterances carry up to ~0.5 s of silence at each end; leaving it in the
+    reference turns scores correctly unlabelled silence as missed speech."""
+    f = SR // 50
+    n = len(a) // f
+    if n == 0:
+        return 0.0, len(a) / SR
+    rms = np.sqrt(np.mean(a[: n * f].reshape(n, f) ** 2, axis=1))
+    loud = np.nonzero(rms > rms.max() * 10 ** (floor_db / 20))[0]
+    return loud[0] * f / SR, (loud[-1] + 1) * f / SR
+
+
 def silence(sec):
     return np.zeros(int(sec * SR), dtype=np.float32)
 
@@ -63,7 +78,7 @@ def meeting(rng, chapters, n_spk, max_sec, overlap=False):
     queues = {s: rng.sample(by_spk[s], len(by_spk[s])) for s in spks}
     # Turns of 1-3 utterances, never the same speaker twice in a row.
     out = np.zeros(int((max_sec + 60) * SR), dtype=np.float32)
-    turns, words, cursor, last = [], [], 0.5, None
+    turns, words, cursor, last, audio_end = [], [], 0.5, None, 0.0
     while cursor < max_sec:
         s = rng.choice([x for x in spks if x != last and queues[x]])
         last = s
@@ -76,7 +91,9 @@ def meeting(rng, chapters, n_spk, max_sec, overlap=False):
             i = int(start * SR)
             out[i:i + len(a)] += a
             end = start + len(a) / SR
-            turns.append({"start_ms": int(start * 1000), "end_ms": int(end * 1000),
+            audio_end = max(audio_end, end)
+            s0, s1 = speech_bounds(a)
+            turns.append({"start_ms": int((start + s0) * 1000), "end_ms": int((start + s1) * 1000),
                           "speaker": spks.index(s), "confidence": 1.0})
             words.append(row["text"])
             cursor = end + rng.uniform(0.15, 0.6)
@@ -84,7 +101,7 @@ def meeting(rng, chapters, n_spk, max_sec, overlap=False):
             cursor -= rng.uniform(0.6, 1.5)  # next speaker starts before this one ends
         else:
             cursor += rng.uniform(0.2, 0.8)
-    end = max(t["end_ms"] for t in turns) / 1000 + 0.5
+    end = int(audio_end * 1000) / 1000 + 0.5
     audio = out[: int(end * SR)]
     peak = np.abs(audio).max()
     if peak > 0.99:

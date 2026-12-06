@@ -19,6 +19,7 @@
     ["storage", "Storage"],
     ["updates", "Updates"],
     ["audit", "Audit log"],
+    ["about", "About & licences"],
   ] as const;
 
   // models
@@ -179,7 +180,7 @@
             <tr>
               <td>{m.id} {#if m.recommended}<span class="chip ok">recommended</span>{/if}<div class="small muted">{m.languages.length > 3 ? `${m.languages.length} languages` : m.languages.join(", ") || "any language"}</div></td>
               <td>{m.role.replace("_", " ")}</td>
-              <td>{m.license}</td>
+              <td>{m.license}{#if m.attribution}<div class="small muted">attribution in About</div>{/if}</td>
               <td>{bytes(m.size)}</td>
               <td>
                 {#if m.installed}
@@ -195,7 +196,7 @@
           {/each}
         </tbody>
       </table>
-      <p class="muted small">Parakeet is licensed CC-BY-4.0 (attribution in About). Qwen3 and Moonshine are Apache-2.0 / MIT.</p>
+      <p class="muted small">Each model keeps its own licence; see About &amp; licences for the credits they require.</p>
     {:else if current === "general"}
       <h2>General</h2>
       <label>Performance tier
@@ -280,6 +281,23 @@
           </tbody>
         </table>
       {/if}
+    {:else if current === "about"}
+      <h2>About &amp; licences</h2>
+      <p>Dictate {app.status?.version}. Everything runs on this computer; models are downloaded once and verified against pinned SHA-256 hashes.</p>
+      <h3>Models</h3>
+      <ul class="credits">
+        {#each catalog as m (m.id)}
+          <li><strong>{m.id}</strong> — {m.license}{#if m.attribution}<p class="small">{m.attribution}</p>{/if}</li>
+        {/each}
+      </ul>
+      <h3>Runtime libraries</h3>
+      <ul class="credits small">
+        <li>sherpa-onnx (Apache-2.0) with ONNX Runtime (MIT)</li>
+        <li>llama.cpp (MIT)</li>
+        <li>SQLCipher (BSD-style) with OpenSSL (Apache-2.0)</li>
+        <li>Tauri (Apache-2.0 / MIT) and Svelte (MIT)</li>
+      </ul>
+      <p class="muted small">Every release includes CycloneDX SBOMs listing all Rust and npm dependencies with their licences.</p>
     {/if}
   </section>
 </div>
@@ -292,4 +310,6 @@
   textarea { width: 100%; font-family: ui-monospace, monospace; }
   .notes { white-space: pre-wrap; background: var(--chip); padding: 8px; border-radius: 8px; }
   .bad { color: var(--danger); font-weight: 600; }
+  .credits { padding-left: 18px; }
+  .credits p { margin: 2px 0 8px; }
 </style>

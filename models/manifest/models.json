@@ -29,6 +29,7 @@
       "role": "final_asr",
       "kind": "nemo_transducer",
       "license": "CC-BY-4.0",
+      "attribution": "Parakeet TDT 0.6B v3 by NVIDIA (https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), licensed CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/). Converted to ONNX and quantised to int8 by the sherpa-onnx project (k2-fsa); used unmodified from that conversion.",
       "tiers": [
         "B",
         "C"

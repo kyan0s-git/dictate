@@ -7,7 +7,7 @@
 use crate::engines::Engines;
 use crate::paths::{exists, AppPaths};
 use dictate_align::{assign_speakers, build_segments, SegmentationOptions, SpeakerTurn};
-use dictate_asr::longform::{transcribe_long, LongformOptions};
+use dictate_asr::longform::{transcribe_long, Barrier, LongformOptions};
 use dictate_asr::vocab::Vocabulary;
 use dictate_asr::DecodeOptions;
 use dictate_audio::opus_store::{
@@ -124,7 +124,7 @@ fn ms_ranges_to_turns(r: &[(u64, u64)], sp: SpeakerId) -> Vec<SpeakerTurn> {
 /// Speaker-change times for one channel's ASR chunking: the middle of the
 /// pause between two speakers' turns, or the start of the new turn when they
 /// overlap. The mic channel in channel-aware mode is a single speaker.
-fn asr_barriers(diar: &DiarCheckpoint, channel: usize, channel_aware: bool) -> Vec<u64> {
+fn asr_barriers(diar: &DiarCheckpoint, channel: usize, channel_aware: bool) -> Vec<Barrier> {
     if channel_aware && channel == 0 {
         return Vec::new();
     }
@@ -137,20 +137,31 @@ fn asr_barriers(diar: &DiarCheckpoint, channel: usize, channel_aware: bool) -> V
     speaker_changes(&turns)
 }
 
-fn speaker_changes(turns: &[&SpeakerTurn]) -> Vec<u64> {
+/// Speaker changes: the middle of the gap between two turns (hard: the
+/// diarizer heard a pause), or the start of an overlapping turn (soft).
+fn speaker_changes(turns: &[&SpeakerTurn]) -> Vec<Barrier> {
     turns
         .windows(2)
         .filter(|w| w[0].speaker != w[1].speaker)
         .map(|w| {
             let (end, start) = (w[0].end_ms, w[1].start_ms);
-            if start > end {
-                end + (start - end) / 2
+            if start >= end + MIN_HARD_GAP_MS {
+                Barrier {
+                    ms: end + (start - end) / 2,
+                    hard: true,
+                }
             } else {
-                start
+                Barrier {
+                    ms: start.min(end),
+                    hard: false,
+                }
             }
         })
         .collect()
 }
+
+/// A shorter gap between two diarizer turns is boundary jitter, not a pause.
+const MIN_HARD_GAP_MS: u64 = 100;
 
 fn job_done(store: &Store, id: SessionId, stage: &str) -> Result<Option<Option<Vec<u8>>>> {
     Ok(store
@@ -329,7 +340,7 @@ fn run_stages(
                 for ch in cp.channel..audio.len() {
                     let opts = LongformOptions {
                         resume_from_chunk: if ch == cp.channel { cp.next_chunk } else { 0 },
-                        barriers_ms: asr_barriers(&diar, ch, channel_aware),
+                        barriers: asr_barriers(&diar, ch, channel_aware),
                         ..Default::default()
                     };
                     let prior = std::mem::take(&mut cp.words[ch]);

@@ -290,6 +290,7 @@ mod tests {
                 role: Role::LiveAsr,
                 kind: "moonshine".into(),
                 license: "MIT".into(),
+                attribution: None,
                 tiers: vec![],
                 languages: vec![],
                 files: vec![

@@ -5,7 +5,7 @@ Dictate ships no model weights inside its installers. Users download models from
 | Model id | Role | Tiers | Licence (manifest) | Downloaded from | Notes |
 |---|---|---|---|---|---|
 | silero-vad-v5 | voice activity | A/B/C | MIT | k2-fsa/sherpa-onnx releases | |
-| parakeet-tdt-0.6b-v3-int8 | final ASR | B/C | **CC-BY-4.0** | Hugging Face mirror `csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8` (an ONNX export of NVIDIA's model) | **Attribution required.** The app does not show attribution yet; add it to an About/Licences screen before shipping. Confirm that the mirror's terms match NVIDIA's model card. |
+| parakeet-tdt-0.6b-v3-int8 | final ASR | B/C | **CC-BY-4.0** | Hugging Face mirror `csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8` (an ONNX export of NVIDIA's model) | **Attribution required.** The manifest's `attribution` field names NVIDIA, the source, the licence and the ONNX/int8 conversion, and Settings → About & licences shows it (a test fails if a CC-BY entry lacks one). Confirm that the mirror's terms match NVIDIA's model card. |
 | moonshine-base-en-int8 | final ASR | A | MIT | HF `csukuangfj/sherpa-onnx-moonshine-base-en-int8` | |
 | moonshine-tiny-en-int8 | live captions | A/B/C | MIT | HF `csukuangfj/sherpa-onnx-moonshine-tiny-en-int8` | |
 | pyannote-segmentation-3.0 | speaker segmentation | A/B/C | MIT | HF `csukuangfj/sherpa-onnx-pyannote-segmentation-3-0` | The upstream pyannote model is gated behind a user agreement on Hugging Face; confirm that redistribution through the mirror is allowed. |
