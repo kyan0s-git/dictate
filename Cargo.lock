@@ -1398,6 +1398,7 @@ dependencies = [
  "dictate-store",
  "dictate-worker",
  "hex",
+ "postcard",
  "regex",
  "serde",
  "serde_json",

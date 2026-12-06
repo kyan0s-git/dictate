@@ -36,6 +36,7 @@ ureq = { version = "2", default-features = false, features = ["tls", "native-cer
 [dev-dependencies]
 dictate-bench = { path = "../dictate-bench" }
 dictate-align.workspace = true
+postcard.workspace = true
 tempfile.workspace = true
 
 [lints]

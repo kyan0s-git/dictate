@@ -321,9 +321,38 @@ fn eval_case(
         v["der"] = json!(round4(s.der()));
         v["der_collar_250ms"] = json!(round4(s250.der()));
         v["der_stats"] = serde_json::to_value(s).unwrap_or(Value::Null);
+        // The diarizer's own turns, before words are assigned to speakers:
+        // separates diarization error from alignment error.
+        if let Some(turns) = diarizer_turns(svc, id)? {
+            let d = dictate_bench::der::score(&reference, &turns, 10, 0);
+            v["der_diarizer"] = json!(round4(d.der()));
+            v["der_diarizer_stats"] = serde_json::to_value(d).unwrap_or(Value::Null);
+        }
     }
     svc.delete_session(id)?;
     Ok(v)
+}
+
+/// Mirrors the worker's private `DiarCheckpoint` (postcard is positional).
+#[derive(serde::Deserialize)]
+struct DiarCheckpoint {
+    turns: Vec<SpeakerTurn>,
+    #[allow(dead_code)]
+    own_ms: Vec<(u64, u64)>,
+}
+
+fn diarizer_turns(svc: &Service, id: SessionId) -> Result<Option<Vec<SpeakerTurn>>> {
+    let jobs = svc.store()?.jobs(id)?;
+    let Some(blob) = jobs
+        .into_iter()
+        .find(|j| j.stage == "diarize")
+        .and_then(|j| j.checkpoint)
+    else {
+        return Ok(None);
+    };
+    let cp: DiarCheckpoint = postcard::from_bytes(&blob)
+        .map_err(|e| DictateError::Internal(format!("diarize checkpoint: {e}")))?;
+    Ok(Some(cp.turns))
 }
 
 fn round2(x: f64) -> f64 {
