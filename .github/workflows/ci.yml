@@ -9,9 +9,11 @@ on:
 permissions:
   contents: read
 
+# Pushes queue behind a running build (so every OS reports); superseded
+# pull-request builds are cancelled.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
