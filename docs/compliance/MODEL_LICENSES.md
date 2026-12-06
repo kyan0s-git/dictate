@@ -1,0 +1,23 @@
+# Model licences
+
+Dictate ships no model weights inside its installers. Users download models from the URLs pinned in `models/manifest/models.json`, and each download is checked against its SHA-256. The licence below is the one recorded in the manifest. **A legal review has not been done yet** (spec §15, Phase 0), so treat this as a working list, not advice.
+
+| Model id | Role | Tiers | Licence (manifest) | Downloaded from | Notes |
+|---|---|---|---|---|---|
+| silero-vad-v5 | voice activity | A/B/C | MIT | k2-fsa/sherpa-onnx releases | |
+| parakeet-tdt-0.6b-v3-int8 | final ASR | B/C | **CC-BY-4.0** | Hugging Face mirror `csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8` (an ONNX export of NVIDIA's model) | **Attribution required.** The app does not show attribution yet; add it to an About/Licences screen before shipping. Confirm that the mirror's terms match NVIDIA's model card. |
+| moonshine-base-en-int8 | final ASR | A | MIT | HF `csukuangfj/sherpa-onnx-moonshine-base-en-int8` | |
+| moonshine-tiny-en-int8 | live captions | A/B/C | MIT | HF `csukuangfj/sherpa-onnx-moonshine-tiny-en-int8` | |
+| pyannote-segmentation-3.0 | speaker segmentation | A/B/C | MIT | HF `csukuangfj/sherpa-onnx-pyannote-segmentation-3-0` | The upstream pyannote model is gated behind a user agreement on Hugging Face; confirm that redistribution through the mirror is allowed. |
+| wespeaker-en-voxceleb-resnet34-lm | speaker embedding | A/B/C | Apache-2.0 | k2-fsa/sherpa-onnx releases | Trained on VoxCeleb; check whether the dataset terms carry over to the weights. |
+| gtcrn-simple | speech enhancement | A/B/C | MIT | k2-fsa/sherpa-onnx releases | |
+| qwen3-1.7b-q4_k_m | notes LLM | A/B | Apache-2.0 | HF `unsloth/Qwen3-1.7B-GGUF` | Third-party quantisation of Qwen3. |
+| qwen3-4b-q4_k_m | notes LLM | C | Apache-2.0 | HF `Qwen/Qwen3-4B-GGUF` | |
+
+## Runtime libraries with their own notices
+
+- sherpa-onnx (Apache-2.0) with statically linked ONNX Runtime (MIT), in `dictate-worker` and the app.
+- llama.cpp (MIT), in `dictate-llm-host`.
+- SQLCipher (BSD-style) with vendored OpenSSL (Apache-2.0), in the app and the worker.
+
+The release workflow attaches CycloneDX SBOMs that cover every Rust and npm dependency. Generating a third-party notices file from them for the installers is still to do.

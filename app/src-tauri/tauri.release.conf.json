@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "externalBin": ["binaries/dictate-worker"]
+    "externalBin": ["binaries/dictate-worker", "binaries/dictate-llm-host"]
   }
 }

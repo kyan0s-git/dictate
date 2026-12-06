@@ -1,0 +1,225 @@
+# Build and publish a release for a version tag.
+#
+# Triggered by pushing a v* tag yourself, or called by release.yml after it
+# bumps and tags. Creates a draft GitHub release, builds signed installers
+# on every platform with tauri-action, uploads the updater manifest, SBOMs
+# and SHA256SUMS, then publishes unless a draft was requested.
+name: Release build
+
+on:
+  push:
+    tags: ["v[0-9]*"]
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      draft:
+        type: boolean
+        default: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)build, e.g. v0.2.0
+        type: string
+        required: true
+      draft:
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  create-release:
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.rel.outputs.id }}
+    steps:
+      - name: Checkout tag (SHA-256 repository)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          b64="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"; echo "::add-mask::$b64"
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git config http.extraheader "AUTHORIZATION: basic $b64"
+          git fetch -q --depth=1 origin "+refs/tags/$TAG:refs/tags/$TAG"
+          git checkout -q "refs/tags/$TAG"
+
+      - name: Create or reuse the draft release
+        id: rel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          # Notes: this version's section of CHANGELOG.md.
+          awk -v v="$version" '$0 ~ "^## "v"( |$)" {p=1; next} /^## / && p {exit} p' CHANGELOG.md > notes.md || true
+          [ -s notes.md ] || echo "Release $TAG" > notes.md
+          cat >> notes.md <<'NOTES'
+
+          ### Verifying downloads
+          Check installers against `SHA256SUMS` (`sha256sum -c SHA256SUMS`). SBOMs for the Rust and npm dependencies are attached.
+          NOTES
+          pre=false; case "$version" in *-*) pre=true ;; esac
+          id="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -1)"
+          if [ -z "$id" ]; then
+            id="$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
+              -f tag_name="$TAG" -f name="Dictate $TAG" -F draft=true -F prerelease="$pre" \
+              -F body=@notes.md --jq .id)"
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: create-release
+    name: Build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout tag (SHA-256 repository)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          b64="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"; echo "::add-mask::$b64"
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git config http.extraheader "AUTHORIZATION: basic $b64"
+          git fetch -q --depth=1 origin "+refs/tags/$TAG:refs/tags/$TAG"
+          git checkout -q "refs/tags/$TAG"
+
+      - name: Linux system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev patchelf
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Build sidecars (worker and LLM host, separate cargo builds)
+        run: node scripts/build-sidecars.mjs --target ${{ matrix.target }}
+
+      - name: Prepare release config (updater key)
+        env:
+          TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: node scripts/prepare-release-config.mjs
+
+      - name: Build and upload installers
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # macOS signing and notarization (optional; unsigned without them).
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          projectPath: app
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          tagName: ${{ env.TAG }}
+          releaseDraft: true
+          args: --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json
+          updaterJsonPreferNsis: true
+          retryAttempts: 1
+
+  finish:
+    needs: [create-release, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tag (SHA-256 repository)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          b64="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"; echo "::add-mask::$b64"
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git config http.extraheader "AUTHORIZATION: basic $b64"
+          git fetch -q --depth=1 origin "+refs/tags/$TAG:refs/tags/$TAG"
+          git checkout -q "refs/tags/$TAG"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx
+
+      - name: SBOMs
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cargo cyclonedx --format json --all-features
+          find . -name '*.cdx.json' -not -path './target/*' -not -path './out/*' -print0 | tar --null -czf out/sbom-rust-cyclonedx.tar.gz --files-from=-
+          (cd app && npm ci --ignore-scripts && npm sbom --sbom-format cyclonedx --omit dev) > out/sbom-npm.cdx.json
+
+      - name: Checksums and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" --jq '.[] | "\(.id) \(.name)"' |
+            while read -r id name; do
+              [ "$name" = "SHA256SUMS" ] && continue
+              gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "assets/$name"
+            done
+          cp out/* assets/
+          (cd assets && sha256sum -- * > ../SHA256SUMS)
+          cat SHA256SUMS
+          upload="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq .upload_url | sed 's/{.*}//')"
+          for f in out/* SHA256SUMS; do
+            name="$(basename "$f")"
+            old="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" --jq ".[] | select(.name == \"$name\") | .id")"
+            [ -n "$old" ] && gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$old"
+            gh api -X POST "$upload?name=$name" -H "Content-Type: application/octet-stream" --input "$f" > /dev/null
+          done
+
+      - name: Publish
+        # A plain tag push always stays a draft; release.yml decides via `draft`.
+        if: ${{ github.event_name != 'push' && !inputs.draft }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+        run: gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false > /dev/null
