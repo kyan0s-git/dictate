@@ -43,6 +43,12 @@ pub trait AsrEngine: Send {
     fn has_word_timestamps(&self) -> bool {
         true
     }
+    /// Whether chunks should hold one speaker. Transducers such as Parakeet
+    /// can skip a whole utterance when a chunk spans a speaker change; other
+    /// models lose more from the shorter context than they gain.
+    fn prefers_single_speaker_chunks(&self) -> bool {
+        false
+    }
     /// Transcribe 16 kHz mono audio. Word times are absolute: `offset_ms` is
     /// added to model-relative times.
     fn transcribe(

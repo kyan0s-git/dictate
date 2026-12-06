@@ -59,13 +59,11 @@ fn plan(
     barriers_ms: &[u64],
 ) -> Result<(Vec<SpeechSpan>, Vec<SpeechSpan>)> {
     let speech = vad.detect(pcm)?;
-    let mut barriers: Vec<usize> = barriers_ms
-        .iter()
-        .map(|&m| (m as usize * RATE) / 1000)
-        .filter(|&b| b > 0 && b < pcm.len())
-        .collect();
-    barriers.sort_unstable();
-    barriers.dedup();
+    let barriers = if engine.prefers_single_speaker_chunks() {
+        snap_to_pauses(barriers_ms, &speech, RATE)
+    } else {
+        Vec::new()
+    };
     let max_len = (engine.max_chunk_secs() * RATE as f32) as usize;
     let chunks = chunk_spans(
         &speech,
@@ -76,6 +74,30 @@ fn plan(
         &barriers,
     );
     Ok((chunks, speech))
+}
+
+/// Move each barrier (ms) into the nearest pause between speech spans, at
+/// most one second away, and drop it if there is none: cutting inside
+/// speech (overlap, or an imprecise diarizer boundary) costs more accuracy
+/// than it saves. Returns sorted, unique sample positions.
+fn snap_to_pauses(barriers_ms: &[u64], speech: &[SpeechSpan], rate: usize) -> Vec<usize> {
+    let max_shift = rate; // 1 s
+    let mut out: Vec<usize> = barriers_ms
+        .iter()
+        .filter_map(|&m| {
+            let b = (m as usize * rate) / 1000;
+            speech
+                .windows(2)
+                .filter(|w| w[1].start > w[0].end)
+                .map(|w| (w[0].end, w[1].start))
+                .filter(|&(a, z)| b + max_shift >= a && b <= z + max_shift)
+                .min_by_key(|&(a, z)| if b < a { a - b } else { b.saturating_sub(z) })
+                .map(|(a, z)| a + (z - a) / 2)
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// For models without timestamps, words come back spread evenly over the
@@ -216,6 +238,32 @@ pub fn transcribe_long(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn barriers_snap_into_pauses_or_are_dropped() {
+        let speech = [
+            SpeechSpan {
+                start: 0,
+                end: 16_000,
+            },
+            SpeechSpan {
+                start: 24_000,
+                end: 48_000,
+            },
+            SpeechSpan {
+                start: 49_000,
+                end: 96_000,
+            },
+        ];
+        // 1.4 s: inside the 1.0-1.5 s pause -> its middle (1.25 s).
+        // 0.4 s: inside speech, pause 0.6 s away -> snapped.
+        // 4.5 s: inside speech, nearest pause 1.4 s away -> dropped.
+        let b = snap_to_pauses(&[1_400, 400, 4_500], &speech, 16_000);
+        assert_eq!(b, vec![20_000]);
+        // 3.2 s is 0.2 s from the short 3.0-3.06 s pause.
+        let b = snap_to_pauses(&[3_200], &speech, 16_000);
+        assert_eq!(b, vec![48_500]);
+    }
 
     #[test]
     fn spread_words_skip_pauses() {
