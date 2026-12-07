@@ -491,11 +491,13 @@ mod tests {
 
     #[test]
     fn sparse_chunks_are_decoded_again_in_pieces() -> Result<()> {
-        // Eight seconds of continuous speech: two 4 s chunks for which the
-        // engine returns nothing, as it can when voices overlap.
-        let pcm: Vec<f32> = (0..8 * RATE)
-            .map(|i| (i as f32 * 0.07).sin() * 0.3)
-            .collect();
+        // Eight seconds of continuous speech between quiet edges: chunks
+        // of up to 4 s for which the engine returns nothing, as it can
+        // when voices overlap.
+        let quiet = vec![0.0003f32; RATE];
+        let mut pcm = quiet.clone();
+        pcm.extend((0..8 * RATE).map(|i| (i as f32 * 0.07).sin() * 0.3));
+        pcm.extend_from_slice(&quiet);
         let run = |single_speaker: bool| -> Result<(usize, usize)> {
             let mut eng = ScriptedEngine::words_per_second(2.0);
             eng.silent_when_longer_than_s = Some(3.5);

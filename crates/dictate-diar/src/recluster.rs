@@ -128,7 +128,20 @@ pub fn relabel(
     wins: &[(u64, u64, usize)],
     labels: &[usize],
 ) -> Vec<SpeakerTurn> {
+    let mut out = relabel_from(turns, wins, labels).0;
+    renumber(&mut out);
+    out
+}
+
+/// [`relabel`] without renumbering, also returning the index of the
+/// first-pass turn each output turn came from.
+fn relabel_from(
+    turns: &[SpeakerTurn],
+    wins: &[(u64, u64, usize)],
+    labels: &[usize],
+) -> (Vec<SpeakerTurn>, Vec<usize>) {
     let mut out: Vec<SpeakerTurn> = Vec::new();
+    let mut from: Vec<usize> = Vec::new();
     let nearest = |t: &SpeakerTurn| {
         let mid = (t.start_ms + t.end_ms) / 2;
         wins.iter()
@@ -155,6 +168,7 @@ pub fn relabel(
                     speaker: SpeakerId(l as u32),
                     ..*t
                 });
+                from.push(ti);
             }
             continue;
         }
@@ -168,26 +182,118 @@ pub fn relabel(
                 Some(prev) if prev.speaker.0 as usize == l && prev.end_ms >= start && i > 0 => {
                     prev.end_ms = end;
                 }
-                _ => out.push(SpeakerTurn {
-                    start_ms: start,
-                    end_ms: end,
-                    speaker: SpeakerId(l as u32),
-                    confidence: t.confidence,
-                }),
+                _ => {
+                    out.push(SpeakerTurn {
+                        start_ms: start,
+                        end_ms: end,
+                        speaker: SpeakerId(l as u32),
+                        confidence: t.confidence,
+                    });
+                    from.push(ti);
+                }
             }
         }
     }
-    // Number speakers by first appearance.
+    (out, from)
+}
+
+/// Number speakers by first appearance.
+fn renumber(out: &mut [SpeakerTurn]) {
     let mut order: Vec<u32> = Vec::new();
-    for t in &out {
+    for t in out.iter() {
         if !order.contains(&t.speaker.0) {
             order.push(t.speaker.0);
         }
     }
-    for t in &mut out {
+    for t in out.iter_mut() {
         t.speaker = SpeakerId(order.iter().position(|&s| s == t.speaker.0).unwrap_or(0) as u32);
     }
-    out
+}
+
+/// First-pass turns of different speakers that overlap by at least this
+/// much keep different speakers after re-clustering (see [`keep_overlaps`]).
+pub const KEEP_OVERLAP_MS: u64 = 200;
+
+fn overlap_ms(a: &SpeakerTurn, b: &SpeakerTurn) -> u64 {
+    a.end_ms
+        .min(b.end_ms)
+        .saturating_sub(a.start_ms.max(b.start_ms))
+}
+
+/// Re-clustering embeds windows; a window over two voices gets a mixed
+/// embedding, and the shorter of two overlapping turns (often a short
+/// interjection) then takes the other speaker's label, erasing the
+/// overlap. On AMI this cut the overlap the first pass found from 53-61 %
+/// of the reference's to 11-13 %. Where the first pass gave two
+/// overlapping turns different speakers but `out` gives them one label,
+/// the shorter turn's parts with that label move to the label its
+/// first-pass speaker mostly got elsewhere, when that label differs.
+fn keep_overlaps(
+    turns: &[SpeakerTurn],
+    wins: &[(u64, u64, usize)],
+    labels: &[usize],
+    out: &mut [SpeakerTurn],
+    from: &[usize],
+) {
+    // Where each first-pass speaker's windows away from overlap went.
+    let mut votes: std::collections::BTreeMap<(u32, usize), u64> = Default::default();
+    for (&(a, z, ti), &l) in wins.iter().zip(labels) {
+        let t = &turns[ti];
+        let w = SpeakerTurn {
+            start_ms: a,
+            end_ms: z,
+            ..*t
+        };
+        let clean = turns
+            .iter()
+            .all(|o| o.speaker == t.speaker || overlap_ms(o, &w) == 0);
+        if clean {
+            *votes.entry((t.speaker.0, l)).or_default() += z - a;
+        }
+    }
+    let home = |spk: u32| {
+        votes
+            .iter()
+            .filter(|((s, _), _)| *s == spk)
+            .max_by_key(|(_, &d)| d)
+            .map(|((_, l), _)| *l as u32)
+    };
+    for i in 0..turns.len() {
+        for j in i + 1..turns.len() {
+            let (ti, tj) = (&turns[i], &turns[j]);
+            if ti.speaker == tj.speaker || overlap_ms(ti, tj) < KEEP_OVERLAP_MS {
+                continue;
+            }
+            let (short, long) = if ti.end_ms - ti.start_ms <= tj.end_ms - tj.start_ms {
+                (i, j)
+            } else {
+                (j, i)
+            };
+            let span = SpeakerTurn {
+                start_ms: turns[i].start_ms.max(turns[j].start_ms),
+                end_ms: turns[i].end_ms.min(turns[j].end_ms),
+                ..turns[short]
+            };
+            // Labels the longer turn has inside the overlap.
+            let long_labels: Vec<u32> = out
+                .iter()
+                .zip(from)
+                .filter(|(o, &f)| f == long && overlap_ms(o, &span) > 0)
+                .map(|(o, _)| o.speaker.0)
+                .collect();
+            let Some(to) = home(turns[short].speaker.0) else {
+                continue;
+            };
+            if long_labels.contains(&to) {
+                continue;
+            }
+            for (o, &f) in out.iter_mut().zip(from) {
+                if f == short && long_labels.contains(&o.speaker.0) {
+                    o.speaker = SpeakerId(to);
+                }
+            }
+        }
+    }
 }
 
 /// Re-cluster `turns` over `pcm` (16 kHz mono). `num_speakers` forces the
@@ -223,7 +329,10 @@ pub fn recluster(
             KEEP_TURN_MS,
         );
     }
-    Ok(relabel(turns, &wins, &labels))
+    let (mut out, from) = relabel_from(turns, &wins, &labels);
+    keep_overlaps(turns, &wins, &labels, &mut out, &from);
+    renumber(&mut out);
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -244,6 +353,29 @@ mod tests {
         let w = windows(&[turn(0, 7_000, 0), turn(8_000, 8_500, 1)], 3_000, 800);
         // 7 s -> two 3.5 s windows; the 0.5 s turn is too short.
         assert_eq!(w, vec![(0, 3_500, 0), (3_500, 7_000, 0)]);
+    }
+
+    #[test]
+    fn overlapping_interjection_keeps_its_speaker() {
+        // Speaker 1 interjects inside speaker 0's turn and later speaks
+        // alone. Re-clustering labelled the interjection's mixed window
+        // like speaker 0; it moves back to the label speaker 1 got alone.
+        let turns = [
+            turn(0, 9_000, 0),
+            turn(3_000, 4_500, 1),
+            turn(10_000, 16_000, 1),
+        ];
+        let wins = windows(&turns, 3_000, 800);
+        assert_eq!(wins.len(), 6);
+        let labels = [7, 7, 7, 7, 3, 3];
+        let (mut out, from) = relabel_from(&turns, &wins, &labels);
+        keep_overlaps(&turns, &wins, &labels, &mut out, &from);
+        renumber(&mut out);
+        let got: Vec<(u64, u32)> = out.iter().map(|t| (t.start_ms, t.speaker.0)).collect();
+        assert_eq!(got, vec![(0, 0), (3_000, 1), (10_000, 1)]);
+        // Without overlap nothing moves: two turns of one speaker stay merged.
+        let plain = relabel(&turns[..1], &wins[..3], &[7, 7, 7]);
+        assert_eq!(plain.len(), 1);
     }
 
     #[test]
