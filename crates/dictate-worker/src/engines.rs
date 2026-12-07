@@ -263,9 +263,9 @@ fn sherpa_engines(
     let fallback_asr: Option<Box<dyn AsrEngine>> = if asr.prefers_single_speaker_chunks() {
         let candidates = || {
             models.iter().filter(|m| {
-                m.entry.role == Role::FinalAsr
-                    && !m.entry.fallback_tiers.is_empty()
-                    && m.entry.id != asr_m.entry.id
+                // Any other final-pass model; one installed before
+                // `fallback_tiers` existed has no such field.
+                m.entry.role == Role::FinalAsr && m.entry.id != asr_m.entry.id
             })
         };
         match candidates()
