@@ -6,7 +6,9 @@
 
 use crate::engines::Engines;
 use crate::paths::{exists, AppPaths};
-use dictate_align::{assign_speakers, build_segments, SegmentationOptions, SpeakerTurn};
+use dictate_align::{
+    assign_speakers, build_segments, unweave_overlaps, SegmentationOptions, SpeakerTurn,
+};
 use dictate_asr::longform::{transcribe_long, Barrier, LongformOptions};
 use dictate_asr::vocab::Vocabulary;
 use dictate_asr::DecodeOptions;
@@ -421,6 +423,37 @@ fn run_stages(
                 fail(store, "asr", &e);
                 return Err(e);
             }
+            // Overlapped speech: transcribe each overlapping speaker
+            // separately (single-channel recordings; in channel-aware mode
+            // the microphone already separates "you").
+            if let (false, Some(ex)) = (channel_aware, engines.extractor.as_mut()) {
+                let words = std::mem::take(&mut cp.words[0]);
+                match crate::overlap::transcribe_overlaps(
+                    engines.asr.as_mut(),
+                    ex.as_mut(),
+                    &audio[0],
+                    &diar.turns,
+                    words.clone(),
+                    &decode,
+                ) {
+                    Ok((w, st)) => {
+                        tracing::info!(
+                            regions = st.regions,
+                            replaced = st.replaced,
+                            words_before = st.words_before,
+                            words_after = st.words_after,
+                            extracted_ms = st.extracted_ms,
+                            "overlap pass"
+                        );
+                        cp.words[0] = w;
+                    }
+                    Err(e) => {
+                        // Not fatal: keep the main pass's words.
+                        tracing::warn!(code = %e.code(), "overlap pass failed");
+                        cp.words[0] = words;
+                    }
+                }
+            }
             cp.done = true;
             final_pass = final_pass.map(|d| d + t_asr.elapsed());
             if let (Some(d), Some(tier)) = (final_pass, engines.tier) {
@@ -474,6 +507,9 @@ fn run_stages(
         if !vocab_terms.is_empty() {
             let n = Vocabulary::new(&vocab_terms).correct(&mut words, 0.6);
             tracing::info!(n, "vocabulary corrections");
+        }
+        if std::env::var("DICTATE_EXP_NO_UNWEAVE").is_err() {
+            unweave_overlaps(&mut words);
         }
         let segments = build_segments(words, SegmentationOptions::default());
         let doc = TranscriptDoc {

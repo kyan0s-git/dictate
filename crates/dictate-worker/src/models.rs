@@ -18,6 +18,8 @@ pub enum Role {
     Segmentation,
     Embedding,
     Denoiser,
+    /// Target-speaker extraction for overlapped speech.
+    VoiceExtractor,
     Llm,
 }
 
@@ -28,6 +30,10 @@ pub struct ModelFile {
     pub url: String,
     pub sha256: String,
     pub size: u64,
+    /// Path of this file inside the entry's [`ModelEntry::archive`]: it is
+    /// extracted from there instead of downloaded on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51,9 +57,25 @@ pub struct ModelEntry {
     pub tiers: Vec<Tier>,
     pub languages: Vec<String>,
     pub files: Vec<ModelFile>,
+    /// A `.tar.bz2` the files with a `member` come from (some publishers,
+    /// e.g. sherpa-onnx releases, ship models only as archives). It is
+    /// verified, unpacked and deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<ModelFile>,
 }
 
 impl ModelEntry {
+    /// Bytes to download: the archive, plus files that are not in it.
+    pub fn download_size(&self) -> u64 {
+        self.archive.as_ref().map_or(0, |a| a.size)
+            + self
+                .files
+                .iter()
+                .filter(|f| f.member.is_none())
+                .map(|f| f.size)
+                .sum::<u64>()
+    }
+
     pub fn total_size(&self) -> u64 {
         self.files.iter().map(|f| f.size).sum()
     }
@@ -180,6 +202,7 @@ mod tests {
             license: "MIT".into(),
             attribution: None,
             cluster_threshold: None,
+            archive: None,
             tiers: vec![Tier::A],
             languages: vec![],
             files: vec![ModelFile {
@@ -187,6 +210,7 @@ mod tests {
                 url: String::new(),
                 sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
                 size: 3,
+                member: None,
             }],
         };
         verify_installed(&e, d.path())?;
@@ -207,7 +231,17 @@ mod bundled {
         assert_eq!(m.schema, 1);
         for e in &m.models {
             assert!(!e.files.is_empty(), "{}", e.id);
+            if let Some(a) = &e.archive {
+                assert_eq!(a.sha256.len(), 64, "{}", e.id);
+                assert!(a.url.starts_with("https://") && a.url.ends_with(".tar.bz2"));
+            }
             for f in &e.files {
+                assert!(
+                    f.member.is_none() || e.archive.is_some(),
+                    "{}/{}",
+                    e.id,
+                    f.path
+                );
                 assert_eq!(f.sha256.len(), 64, "{}/{}", e.id, f.path);
                 assert!(f.url.starts_with("https://"), "{}", f.url);
                 assert!(f.size > 0);

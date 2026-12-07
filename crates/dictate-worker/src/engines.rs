@@ -8,7 +8,7 @@ use crate::paths::AppPaths;
 use dictate_asr::AsrEngine;
 use dictate_core::{DictateError, Result, Tier};
 use dictate_diar::vad::{EnergyVad, Vad};
-use dictate_diar::Diarizer;
+use dictate_diar::{Diarizer, VoiceExtractor};
 use dictate_llm::LlmEngine;
 use std::path::PathBuf;
 
@@ -16,6 +16,8 @@ pub struct Engines {
     pub vad: Box<dyn Vad>,
     pub asr: Box<dyn AsrEngine>,
     pub diarizer: Option<Box<dyn Diarizer>>,
+    /// Separates overlapping speakers so each can be transcribed.
+    pub extractor: Option<Box<dyn VoiceExtractor>>,
     pub llm: Option<Box<dyn LlmEngine>>,
     /// Human-readable description of what was loaded (for the UI / logs).
     pub summary: Vec<String>,
@@ -101,6 +103,7 @@ pub fn load(paths: &AppPaths, tier: Tier, threads: usize, demo_mode: bool) -> Re
             vad: Box::new(EnergyVad::default()),
             asr: Box::new(dictate_asr::mock::ScriptedEngine::words_per_second(2.2)),
             diarizer: None,
+            extractor: None,
             llm,
             summary,
             tier: None,
@@ -292,10 +295,23 @@ fn sherpa_engines(
             None
         }
     };
+    let extractor: Option<Box<dyn VoiceExtractor>> =
+        match by_role(models, Role::VoiceExtractor, tier)
+            .and_then(|m| Some((m, m.file("enroll")?, m.file("chunk")?)))
+        {
+            Some((m, enroll, chunk)) if diarizer.is_some() => {
+                summary.push(format!("overlapped speech: {}", m.entry.id));
+                Some(Box::new(dictate_diar::sherpa::SherpaVoiceExtractor::new(
+                    &enroll, &chunk, threads,
+                )?))
+            }
+            _ => None,
+        };
     Ok(Some(Engines {
         vad,
         asr: Box::new(asr),
         diarizer,
+        extractor,
         llm: None,
         summary: std::mem::take(summary),
         tier: None,
@@ -314,6 +330,7 @@ mod tests {
             url: String::new(),
             sha256: String::new(),
             size: 1,
+            member: None,
         };
         let m = InstalledModel {
             entry: ModelEntry {
@@ -324,6 +341,7 @@ mod tests {
                 license: "MIT".into(),
                 attribution: None,
                 cluster_threshold: None,
+                archive: None,
                 tiers: vec![],
                 languages: vec![],
                 files: vec![

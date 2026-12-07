@@ -58,3 +58,14 @@ pub trait Embedder: Send {
 pub trait Denoiser: Send {
     fn denoise(&mut self, pcm: &[f32]) -> Result<Vec<f32>>;
 }
+
+/// Target-speaker extraction: keep one person's voice where several talk
+/// at once, so each overlapping speaker can be transcribed separately.
+pub trait VoiceExtractor: Send {
+    /// `sample` is at least [`VOICE_SAMPLE_MS`] of the target speaker alone
+    /// (16 kHz). Returns `audio` with only that voice, sample for sample.
+    fn extract(&mut self, sample: &[f32], audio: &[f32]) -> Result<Vec<f32>>;
+}
+
+/// Shortest voice sample a [`VoiceExtractor`] needs.
+pub const VOICE_SAMPLE_MS: u64 = 3_000;

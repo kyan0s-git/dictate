@@ -3,7 +3,7 @@
 //! GTCRN / DPDFNet denoising.
 
 use crate::vad::{SpeechSpan, Vad};
-use crate::{Denoiser, DiarizeOptions, Diarizer, Embedder, SpeakerTurn};
+use crate::{Denoiser, DiarizeOptions, Diarizer, Embedder, SpeakerTurn, VoiceExtractor};
 use dictate_core::{DictateError, Result, SpeakerId};
 use std::path::Path;
 
@@ -221,5 +221,106 @@ impl Denoiser for SherpaDenoiser {
             )));
         }
         Ok(out.samples)
+    }
+}
+
+/// VoxLock target-speaker extraction (Apache-2.0,
+/// github.com/arbazsiddiqui/voxlock) through sherpa-onnx.
+///
+/// sherpa-onnx takes the voice sample as a WAV path at load time, or else
+/// enrolls from the loudest 3 s in the first 15 s of each input. To keep
+/// audio off disk and use one loaded model for every speaker, each call
+/// prepends the sample and scales the audio so the sample is the loudest
+/// part, then drops the prefix and undoes the scaling.
+pub struct SherpaVoiceExtractor {
+    inner: sherpa_onnx::OfflineSpeechDenoiser,
+}
+
+impl SherpaVoiceExtractor {
+    pub fn new(enroll: &Path, chunk: &Path, threads: i32) -> Result<Self> {
+        let mut cfg = sherpa_onnx::OfflineSpeechDenoiserConfig::default();
+        cfg.model.voxlock.enroll_model = Some(path_str(enroll)?);
+        cfg.model.voxlock.chunk_model = Some(path_str(chunk)?);
+        cfg.model.num_threads = threads;
+        let inner = sherpa_onnx::OfflineSpeechDenoiser::create(&cfg)
+            .ok_or_else(|| DictateError::Model("failed to load voice extractor".into()))?;
+        if inner.sample_rate() != 16_000 {
+            return Err(DictateError::Model(format!(
+                "voice extractor runs at {} Hz",
+                inner.sample_rate()
+            )));
+        }
+        Ok(Self { inner })
+    }
+}
+
+/// RMS of the loudest `win`-sample window (hop `win / 4`).
+fn loudest_rms(x: &[f32], win: usize) -> f32 {
+    let win = win.clamp(1, x.len().max(1));
+    let hop = (win / 4).max(1);
+    let rms = |s: &[f32]| (s.iter().map(|v| v * v).sum::<f32>() / s.len().max(1) as f32).sqrt();
+    (0..=x.len().saturating_sub(win))
+        .step_by(hop)
+        .map(|a| rms(&x[a..(a + win).min(x.len())]))
+        .fold(0.0, f32::max)
+}
+
+/// Gain for `audio` so its loudest 3 s is half as loud as the sample's.
+fn region_gain(sample: &[f32], audio: &[f32]) -> f32 {
+    let three_s = 48_000;
+    let s = loudest_rms(sample, three_s);
+    let a = loudest_rms(audio, three_s);
+    if a <= f32::EPSILON || s <= f32::EPSILON {
+        return 1.0;
+    }
+    (0.5 * s / a).min(1.0)
+}
+
+impl VoiceExtractor for SherpaVoiceExtractor {
+    fn extract(&mut self, sample: &[f32], audio: &[f32]) -> Result<Vec<f32>> {
+        if (sample.len() as u64) < crate::VOICE_SAMPLE_MS * 16 {
+            return Err(DictateError::Inference(
+                "voice sample shorter than 3 s".into(),
+            ));
+        }
+        let gain = region_gain(sample, audio);
+        // 0.2 s of silence keeps the sample and the audio apart.
+        let gap = 3_200;
+        let mut input = Vec::with_capacity(sample.len() + gap + audio.len());
+        input.extend_from_slice(sample);
+        input.extend(std::iter::repeat_n(0.0, gap));
+        input.extend(audio.iter().map(|x| x * gain));
+        let out = self.inner.run(&input, 16_000);
+        if out.sample_rate != 16_000 {
+            return Err(DictateError::Inference(format!(
+                "voice extractor returned {} Hz",
+                out.sample_rate
+            )));
+        }
+        let skip = sample.len() + gap;
+        let mut y: Vec<f32> = out
+            .samples
+            .get(skip..)
+            .unwrap_or(&[])
+            .iter()
+            .map(|x| x / gain)
+            .collect();
+        y.resize(audio.len(), 0.0);
+        Ok(y)
+    }
+}
+
+#[cfg(test)]
+mod extractor_tests {
+    use super::*;
+
+    #[test]
+    fn audio_is_scaled_below_the_sample() {
+        let sample = vec![0.2f32; 48_000];
+        let loud = vec![0.8f32; 96_000];
+        assert!((region_gain(&sample, &loud) - 0.125).abs() < 1e-4);
+        let quiet = vec![0.05f32; 96_000];
+        assert_eq!(region_gain(&sample, &quiet), 1.0);
+        assert_eq!(region_gain(&sample, &[]), 1.0);
     }
 }

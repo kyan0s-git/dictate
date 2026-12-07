@@ -4,6 +4,7 @@
 
 pub mod engines;
 pub mod models;
+pub mod overlap;
 pub mod paths;
 pub mod pipeline;
 pub mod protocol;

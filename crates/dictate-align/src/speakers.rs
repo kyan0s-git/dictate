@@ -20,9 +20,18 @@ fn overlap(a0: u64, a1: u64, b0: u64, b1: u64) -> u64 {
 
 /// Assign each word the speaker covering most of its span (midpoint as a
 /// tie-break); mark `overlap` when another speaker is active at the midpoint.
-/// Words outside every turn take the nearest turn within 1 s.
+/// Words outside every turn take the nearest turn within 1 s. Words that
+/// already have a speaker (transcribed from one extracted voice) keep it.
 pub fn assign_speakers(words: &mut [Word], turns: &[SpeakerTurn]) {
     for w in words.iter_mut() {
+        if w.speaker.is_some() {
+            w.overlap |= turns
+                .iter()
+                .filter(|t| t.start_ms <= w.mid_ms() && w.mid_ms() < t.end_ms)
+                .count()
+                > 1;
+            continue;
+        }
         let (s, e) = (w.start_ms, w.end_ms.max(w.start_ms + 1));
         let mid = w.mid_ms();
         let mut best: Option<(u64, bool, SpeakerId)> = None;
@@ -57,6 +66,38 @@ pub fn assign_speakers(words: &mut [Word], turns: &[SpeakerTurn]) {
                 .map(|(_, sp)| sp)
         });
         w.overlap = active_at_mid > 1;
+    }
+}
+
+/// In stretches where several people talk at once (consecutive words that
+/// all carry the `overlap` flag), put each speaker's words together, in
+/// the order the speakers started, so each reads as one segment instead of
+/// alternating word by word. `words` must be sorted by start time.
+pub fn unweave_overlaps(words: &mut [Word]) {
+    let mut i = 0;
+    while i < words.len() {
+        if !words[i].overlap {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < words.len() && words[j].overlap {
+            j += 1;
+        }
+        let run = &mut words[i..j];
+        let mut first: Vec<(Option<SpeakerId>, u64)> = Vec::new();
+        for w in run.iter() {
+            if !first.iter().any(|(s, _)| *s == w.speaker) {
+                first.push((w.speaker, w.start_ms));
+            }
+        }
+        if first.len() > 1 {
+            run.sort_by_key(|w| {
+                let rank = first.iter().position(|(s, _)| *s == w.speaker).unwrap_or(0);
+                (rank, w.start_ms)
+            });
+        }
+        i = j;
     }
 }
 
@@ -128,6 +169,34 @@ mod tests {
             speaker: SpeakerId(sp),
             confidence: 1.0,
         }
+    }
+
+    #[test]
+    fn overlapped_words_are_grouped_per_speaker() {
+        let w = |t: &str, a: u64, s: u32, ov: bool| Word {
+            speaker: Some(SpeakerId(s)),
+            overlap: ov,
+            ..Word::new(t, a, a + 100, 1.0)
+        };
+        let mut words = vec![
+            w("hello", 0, 0, false),
+            w("so", 1_000, 0, true),
+            w("yes", 1_100, 1, true),
+            w("we", 1_200, 0, true),
+            w("right", 1_300, 1, true),
+            w("go", 1_400, 0, true),
+            w("ok", 3_000, 1, false),
+        ];
+        unweave_overlaps(&mut words);
+        let order: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(order, ["hello", "so", "we", "go", "yes", "right", "ok"]);
+        let segs = build_segments(words, SegmentationOptions::default());
+        assert_eq!(
+            segs.iter()
+                .map(|s| s.speaker.map(|x| x.0))
+                .collect::<Vec<_>>(),
+            [Some(0), Some(1), Some(1)]
+        );
     }
 
     #[test]

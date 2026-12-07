@@ -4,7 +4,7 @@
 //! once every file has been verified.
 
 use dictate_core::{DictateError, Result};
-use dictate_worker::models::{Manifest, ModelEntry};
+use dictate_worker::models::{Manifest, ModelEntry, ModelFile};
 use dictate_worker::paths::AppPaths;
 
 use std::io::{Read, Write};
@@ -116,97 +116,66 @@ pub fn install(
     if entry.id.is_empty() || entry.id.contains("..") || entry.id.contains(['/', '\\']) {
         return Err(DictateError::Model("invalid model id".into()));
     }
+    let unsafe_path = |p: &str| p.contains("..") || Path::new(p).is_absolute();
+    if entry
+        .files
+        .iter()
+        .chain(&entry.archive)
+        .any(|f| unsafe_path(&f.path))
+    {
+        return Err(DictateError::Model(format!("{}: unsafe path", entry.id)));
+    }
     let dir = paths.model_dir(&entry.id);
     std::fs::create_dir_all(&dir)?;
-    let total = entry.total_size();
-    let need = total.saturating_sub(already_present(&dir, entry));
+    let total = entry.download_size();
+    // An archive needs room for itself and its unpacked files at once.
+    let room = total + entry.archive.as_ref().map_or(0, |_| entry.total_size());
+    let need = room.saturating_sub(already_present(&dir, entry));
     let free = dictate_audio::spool::free_space(&dir)?;
     if free < need + 512 * 1024 * 1024 {
         return Err(DictateError::DiskFull);
     }
-    let mut done = 0u64;
-    for f in &entry.files {
-        if f.path.contains("..") || Path::new(&f.path).is_absolute() {
-            return Err(DictateError::Model(format!("{}: unsafe path", entry.id)));
-        }
+    let valid = |f: &ModelFile| -> Result<bool> {
         let dest = dir.join(&f.path);
-        if dest.exists()
+        Ok(dest.exists()
             && std::fs::metadata(&dest)?.len() == f.size
-            && hash_file(&dest)?.eq_ignore_ascii_case(&f.sha256)
-        {
-            done += f.size;
-            progress(InstallProgress {
-                done_bytes: done,
-                total_bytes: total,
-            });
+            && hash_file(&dest)?.eq_ignore_ascii_case(&f.sha256))
+    };
+    let mut done = 0u64;
+    let mut from_archive: Vec<&ModelFile> = Vec::new();
+    for f in &entry.files {
+        if valid(f)? {
+            if f.member.is_none() {
+                done += f.size;
+            }
             continue;
         }
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
+        if f.member.is_some() {
+            from_archive.push(f);
+            continue;
         }
-        let part = dest.with_file_name(format!(
-            "{}.part",
-            dest.file_name().and_then(|n| n.to_str()).unwrap_or("file")
-        ));
-        let mut attempts = 0;
-        loop {
-            attempts += 1;
-            let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-            if have > f.size {
-                std::fs::remove_file(&part)?;
-                continue;
-            }
-            if have == f.size {
-                break;
-            }
-            let mut out = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&part)?;
-            let base = done;
-            let mut w = ProgressWriter {
-                inner: &mut out,
-                n: have,
-                base,
-                total,
-                progress: &mut *progress,
-            };
-            match fetch.fetch(&f.url, have, &mut w, cancel) {
-                Ok(_) => {
-                    out.sync_all()?;
-                    if std::fs::metadata(&part)?.len() >= f.size {
-                        break;
-                    }
-                }
-                Err(DictateError::Cancelled) => return Err(DictateError::Cancelled),
-                Err(e) if attempts < 5 => {
-                    tracing::warn!(code = %e.code(), attempts, "download interrupted; resuming");
-                    std::thread::sleep(Duration::from_millis(500 * attempts));
-                }
-                Err(e) => return Err(e),
-            }
-            if attempts >= 5 {
-                return Err(DictateError::Network(format!(
-                    "{}: download incomplete",
-                    f.path
-                )));
-            }
-        }
-        let got = hash_file(&part)?;
-        if !got.eq_ignore_ascii_case(&f.sha256) || std::fs::metadata(&part)?.len() != f.size {
-            std::fs::remove_file(&part)?;
-            return Err(DictateError::Model(format!(
-                "{}: {} failed verification and was discarded",
-                entry.id, f.path
-            )));
-        }
-        std::fs::rename(&part, &dest)?;
+        download(&dir, &entry.id, f, fetch, cancel, done, total, progress)?;
         done += f.size;
-        progress(InstallProgress {
-            done_bytes: done,
-            total_bytes: total,
-        });
     }
+    match (&entry.archive, from_archive.is_empty()) {
+        (_, true) => {}
+        (None, false) => {
+            return Err(DictateError::Model(format!(
+                "{}: files listed in an archive, but no archive",
+                entry.id
+            )))
+        }
+        (Some(ar), false) => {
+            let path = download(&dir, &entry.id, ar, fetch, cancel, done, total, progress)?;
+            let res = unpack(&path, &dir, &entry.id, &from_archive);
+            std::fs::remove_file(&path)?;
+            res?;
+        }
+    }
+    progress(InstallProgress {
+        done_bytes: total,
+        total_bytes: total,
+    });
     let json =
         serde_json::to_vec_pretty(entry).map_err(|e| DictateError::Internal(e.to_string()))?;
     let tmp = dir.join("model.json.tmp");
@@ -215,10 +184,141 @@ pub fn install(
     Ok(())
 }
 
+fn part_path(dest: &Path) -> std::path::PathBuf {
+    dest.with_file_name(format!(
+        "{}.part",
+        dest.file_name().and_then(|n| n.to_str()).unwrap_or("file")
+    ))
+}
+
+/// Download `f` into `dir` (resuming a `.part`), verify size and SHA-256,
+/// and return its final path. `base` bytes of `total` are already done.
+#[allow(clippy::too_many_arguments)]
+fn download(
+    dir: &Path,
+    id: &str,
+    f: &ModelFile,
+    fetch: &dyn Fetch,
+    cancel: &AtomicBool,
+    base: u64,
+    total: u64,
+    progress: &mut dyn FnMut(InstallProgress),
+) -> Result<std::path::PathBuf> {
+    let dest = dir.join(&f.path);
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let part = part_path(&dest);
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+        if have > f.size {
+            std::fs::remove_file(&part)?;
+            continue;
+        }
+        if have == f.size {
+            break;
+        }
+        let mut out = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&part)?;
+        let mut w = ProgressWriter {
+            inner: &mut out,
+            n: have,
+            base,
+            total,
+            progress: &mut *progress,
+        };
+        match fetch.fetch(&f.url, have, &mut w, cancel) {
+            Ok(_) => {
+                out.sync_all()?;
+                if std::fs::metadata(&part)?.len() >= f.size {
+                    break;
+                }
+            }
+            Err(DictateError::Cancelled) => return Err(DictateError::Cancelled),
+            Err(e) if attempts < 5 => {
+                tracing::warn!(code = %e.code(), attempts, "download interrupted; resuming");
+                std::thread::sleep(Duration::from_millis(500 * attempts));
+            }
+            Err(e) => return Err(e),
+        }
+        if attempts >= 5 {
+            return Err(DictateError::Network(format!(
+                "{}: download incomplete",
+                f.path
+            )));
+        }
+    }
+    let got = hash_file(&part)?;
+    if !got.eq_ignore_ascii_case(&f.sha256) || std::fs::metadata(&part)?.len() != f.size {
+        std::fs::remove_file(&part)?;
+        return Err(DictateError::Model(format!(
+            "{id}: {} failed verification and was discarded",
+            f.path
+        )));
+    }
+    std::fs::rename(&part, &dest)?;
+    Ok(dest)
+}
+
+/// Extract `files` (by their `member` path) from a `.tar.bz2`, verifying
+/// each. Only the listed members are written, to their own paths.
+fn unpack(archive: &Path, dir: &Path, id: &str, files: &[&ModelFile]) -> Result<()> {
+    let norm = |p: &str| p.trim_start_matches("./").to_string();
+    let mut left: Vec<&ModelFile> = files.to_vec();
+    let reader =
+        bzip2::read::MultiBzDecoder::new(std::io::BufReader::new(std::fs::File::open(archive)?));
+    let bad = |e: std::io::Error| DictateError::Model(format!("{id}: unreadable archive: {e}"));
+    let mut tar = tar::Archive::new(reader);
+    for item in tar.entries().map_err(bad)? {
+        let mut item = item.map_err(bad)?;
+        let name = norm(&item.path().map_err(bad)?.to_string_lossy());
+        let Some(k) = left
+            .iter()
+            .position(|f| f.member.as_deref().map(norm).as_deref() == Some(name.as_str()))
+        else {
+            continue;
+        };
+        let f = left.swap_remove(k);
+        let dest = dir.join(&f.path);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let part = part_path(&dest);
+        let mut out = std::fs::File::create(&part)?;
+        std::io::copy(&mut (&mut item).take(f.size + 1), &mut out)?;
+        out.sync_all()?;
+        if std::fs::metadata(&part)?.len() != f.size
+            || !hash_file(&part)?.eq_ignore_ascii_case(&f.sha256)
+        {
+            std::fs::remove_file(&part)?;
+            return Err(DictateError::Model(format!(
+                "{id}: {} failed verification and was discarded",
+                f.path
+            )));
+        }
+        std::fs::rename(&part, &dest)?;
+        if left.is_empty() {
+            return Ok(());
+        }
+    }
+    Err(DictateError::Model(format!(
+        "{id}: archive lacks {}",
+        left.iter()
+            .filter_map(|f| f.member.as_deref())
+            .collect::<Vec<_>>()
+            .join(", ")
+    )))
+}
+
 fn already_present(dir: &Path, entry: &ModelEntry) -> u64 {
     entry
         .files
         .iter()
+        .chain(&entry.archive)
         .map(|f| {
             let p = dir.join(&f.path);
             let part = p.with_file_name(format!(
@@ -276,7 +376,7 @@ impl Write for ProgressWriter<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dictate_worker::models::{ModelFile, Role};
+    use dictate_worker::models::Role;
     use sha2::{Digest, Sha256};
     use std::sync::atomic::AtomicUsize;
 
@@ -317,6 +417,7 @@ mod tests {
             license: "MIT".into(),
             attribution: None,
             cluster_threshold: None,
+            archive: None,
             tiers: vec![dictate_core::Tier::A],
             languages: vec![],
             files: vec![ModelFile {
@@ -324,6 +425,7 @@ mod tests {
                 url: "https://x/m.onnx".into(),
                 sha256: hex::encode(Sha256::digest(data)),
                 size: data.len() as u64,
+                member: None,
             }],
         }
     }
@@ -352,6 +454,69 @@ mod tests {
         assert_eq!(f.calls.load(Ordering::SeqCst), 2);
         uninstall(&paths, "tiny")?;
         assert!(!paths.model_dir("tiny").exists());
+        Ok(())
+    }
+
+    fn tar_bz2(members: &[(&str, &[u8])]) -> Result<Vec<u8>> {
+        let mut tar = tar::Builder::new(Vec::new());
+        for (name, data) in members {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(data.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            tar.append_data(&mut h, name, *data)?;
+        }
+        let raw = tar.into_inner()?;
+        let mut bz = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+        bz.write_all(&raw)?;
+        Ok(bz.finish()?)
+    }
+
+    #[test]
+    fn unpacks_files_from_an_archive() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let paths = AppPaths::new(d.path());
+        let (a, b): (&[u8], &[u8]) = (b"enroll weights", b"chunk weights!");
+        let ar = tar_bz2(&[
+            ("pkg/README.md", b"hi"),
+            ("pkg/enroll.onnx", a),
+            ("pkg/chunk.onnx", b),
+        ])?;
+        let file = |path: &str, data: &[u8]| ModelFile {
+            path: path.into(),
+            url: "https://x/pkg.tar.bz2".into(),
+            sha256: hex::encode(Sha256::digest(data)),
+            size: data.len() as u64,
+            member: Some(format!("pkg/{path}")),
+        };
+        let mut e = entry(b"unused");
+        e.files = vec![file("enroll.onnx", a), file("chunk.onnx", b)];
+        e.archive = Some(ModelFile {
+            path: "pkg.tar.bz2".into(),
+            url: "https://x/pkg.tar.bz2".into(),
+            sha256: hex::encode(Sha256::digest(&ar)),
+            size: ar.len() as u64,
+            member: None,
+        });
+        let f = Fake {
+            data: ar,
+            fail_after: Some(10),
+            calls: AtomicUsize::new(0),
+        };
+        install(&paths, &e, &f, &AtomicBool::new(false), &mut |_| {})?;
+        let dir = paths.model_dir("tiny");
+        assert_eq!(std::fs::read(dir.join("enroll.onnx"))?, a);
+        assert_eq!(std::fs::read(dir.join("chunk.onnx"))?, b);
+        assert!(!dir.join("pkg.tar.bz2").exists() && !dir.join("README.md").exists());
+        // Installed: nothing is fetched again.
+        let calls = f.calls.load(Ordering::SeqCst);
+        install(&paths, &e, &f, &AtomicBool::new(false), &mut |_| {})?;
+        assert_eq!(f.calls.load(Ordering::SeqCst), calls);
+        // A member that does not match its checksum is rejected.
+        std::fs::remove_dir_all(&dir)?;
+        e.files[1].sha256 = hex::encode(Sha256::digest(b"other"));
+        assert!(install(&paths, &e, &f, &AtomicBool::new(false), &mut |_| {}).is_err());
+        assert!(!dir.join("chunk.onnx").exists() && !dir.join("model.json").exists());
         Ok(())
     }
 

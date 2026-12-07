@@ -149,6 +149,70 @@ fn squeeze_into_speech(words: &mut [Word], chunk: SpeechSpan, speech: &[SpeechSp
     }
 }
 
+/// Parakeet-style models (those that prefer single-speaker chunks) can
+/// return almost nothing for a chunk where several voices overlap or
+/// talkers babble in the background. Such a chunk is decoded again in
+/// shorter pieces, which keeps most of its speech.
+pub const SPARSE_WORDS_PER_S: f32 = 1.0;
+/// Only chunks with at least this much VAD speech are checked.
+pub const SPARSE_MIN_SPEECH_MS: u64 = 3_000;
+/// Target length of the pieces of a sparse chunk.
+pub const SPARSE_PIECE_MS: u64 = 4_000;
+
+fn exp_f32(name: &str, default: f32) -> f32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+/// VAD speech inside `span`, in ms.
+fn speech_ms_in(span: SpeechSpan, speech: &[SpeechSpan]) -> u64 {
+    speech
+        .iter()
+        .map(|s| ms(s.end.min(span.end).saturating_sub(s.start.max(span.start))))
+        .sum()
+}
+
+/// Cut `span` into pieces of about `piece` samples, each cut at the
+/// quietest 20 ms frame within 0.5 s of its target.
+pub fn split_quiet(pcm: &[f32], span: SpeechSpan, piece: usize) -> Vec<SpeechSpan> {
+    let len = span.end - span.start;
+    let n = len.div_ceil(piece.max(1));
+    if n < 2 {
+        return vec![span];
+    }
+    let frame = RATE / 50;
+    let reach = RATE / 2;
+    let energy = |a: usize| -> f32 {
+        pcm[a..(a + frame).min(pcm.len())]
+            .iter()
+            .map(|x| x * x)
+            .sum()
+    };
+    let mut cuts = vec![span.start];
+    for k in 1..n {
+        let target = span.start + k * len / n;
+        let lo = target
+            .saturating_sub(reach)
+            .max(cuts[cuts.len() - 1] + frame);
+        let hi = (target + reach).min(span.end.saturating_sub(frame));
+        let cut = (lo..hi.max(lo + 1))
+            .step_by(frame)
+            .min_by(|&a, &b| energy(a).total_cmp(&energy(b)))
+            .unwrap_or(target);
+        cuts.push(cut);
+    }
+    cuts.push(span.end);
+    cuts.windows(2)
+        .filter(|w| w[1] > w[0])
+        .map(|w| SpeechSpan {
+            start: w[0],
+            end: w[1],
+        })
+        .collect()
+}
+
 fn ms(sample: usize) -> u64 {
     (sample as u64 * 1000) / RATE as u64
 }
@@ -211,13 +275,44 @@ pub fn transcribe_long(
 ) -> Result<LongformResult> {
     let (chunks, speech) = plan(engine, vad, pcm, opts.pad_ms, &opts.barriers)?;
     let spread = !engine.has_word_timestamps();
+    let refine =
+        engine.prefers_single_speaker_chunks() && std::env::var("DICTATE_EXP_NO_SPARSE").is_err();
     let total = chunks.len();
     let mut words = prior_words;
     let mut gaps = Vec::new();
     let mut failed_chunks = 0usize;
     let mut attempted = 0usize;
     for (i, span) in chunks.iter().enumerate().skip(opts.resume_from_chunk) {
-        let (mut w, g) = decode_with_retry(engine, pcm, *span, decode, 0);
+        let (mut w, mut g) = decode_with_retry(engine, pcm, *span, decode, 0);
+        if refine {
+            let speech_ms = speech_ms_in(*span, &speech);
+            let sparse = (w.len() as f32)
+                < exp_f32("DICTATE_EXP_SPARSE_WPS", SPARSE_WORDS_PER_S) * speech_ms as f32 / 1000.0;
+            if speech_ms >= SPARSE_MIN_SPEECH_MS && sparse {
+                let piece = (exp_f32("DICTATE_EXP_PIECE_MS", SPARSE_PIECE_MS as f32) as usize
+                    * RATE)
+                    / 1000;
+                let pieces = split_quiet(pcm, *span, piece);
+                if pieces.len() > 1 {
+                    let (mut w2, mut g2) = (Vec::new(), Vec::new());
+                    for p in pieces {
+                        let (a, b) = decode_with_retry(engine, pcm, p, decode, 0);
+                        w2.extend(a);
+                        g2.extend(b);
+                    }
+                    tracing::debug!(
+                        before = w.len(),
+                        after = w2.len(),
+                        speech_ms,
+                        "sparse chunk re-decoded in pieces"
+                    );
+                    if w2.len() > w.len() + w.len() / 4 {
+                        w = w2;
+                        g = g2;
+                    }
+                }
+            }
+        }
         if spread {
             squeeze_into_speech(&mut w, *span, &speech);
         }
