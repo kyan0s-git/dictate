@@ -8,8 +8,8 @@
 //! Measured on the eval sets (docs/BENCHMARKS.md): with 3D-Speaker CAM++
 //! embeddings at a 0.7 cosine-distance threshold, DER fell on every
 //! synthetic dev meeting and the 4-speaker case found 4 speakers; small
-//! clusters are then folded into their nearest neighbour
-//! ([`absorb_small`]).
+//! clusters are then folded into their nearest neighbour unless they own
+//! a whole turn ([`absorb_small`]).
 
 use crate::cluster::{agglomerative, l2_normalize};
 use crate::{Embedder, SpeakerTurn};
@@ -28,26 +28,44 @@ pub const MIN_WINDOW_MS: u64 = 800;
 /// on the eval sets.
 pub const MIN_CLUSTER_MS: u64 = 10_000;
 pub const MIN_CLUSTER_FRAC: f64 = 0.03;
+/// ...unless the cluster holds a whole first-pass turn at least this long:
+/// a participant who says one or two sentences in a meeting is a speaker,
+/// not a stray. (Strays are fragments of other people's turns.)
+pub const KEEP_TURN_MS: u64 = 5_000;
 
 /// Move windows of clusters smaller than `max(min_ms, frac * total)` to
-/// the large cluster whose mean embedding is most similar. Embeddings must
-/// be L2-normalised. When no cluster is large enough, the largest stays.
+/// the large cluster whose mean embedding is most similar, except a
+/// cluster that has every window of some turn at least `keep_turn_ms`
+/// long. Embeddings must be L2-normalised; `wins` are the windows the
+/// embeddings came from, over `turns`. When no cluster is kept, the
+/// largest stays.
 pub fn absorb_small(
     embs: &[Vec<f32>],
-    durs_ms: &[u64],
+    wins: &[(u64, u64, usize)],
+    turns: &[SpeakerTurn],
     labels: &[usize],
     min_ms: u64,
     frac: f64,
+    keep_turn_ms: u64,
 ) -> Vec<usize> {
+    let durs_ms: Vec<u64> = wins.iter().map(|(a, z, _)| z - a).collect();
+    let owns_a_turn = |l: usize| {
+        turns.iter().enumerate().any(|(ti, t)| {
+            let mut mine = wins.iter().zip(labels).filter(|((_, _, w), _)| *w == ti);
+            t.end_ms.saturating_sub(t.start_ms) >= keep_turn_ms
+                && mine.clone().next().is_some()
+                && mine.all(|(_, &x)| x == l)
+        })
+    };
     let total: u64 = durs_ms.iter().sum();
     let floor = (min_ms as f64).max(frac * total as f64);
     let mut size: std::collections::BTreeMap<usize, u64> = Default::default();
-    for (&l, &d) in labels.iter().zip(durs_ms) {
+    for (&l, &d) in labels.iter().zip(&durs_ms) {
         *size.entry(l).or_default() += d;
     }
     let mut big: Vec<usize> = size
         .iter()
-        .filter(|(_, &d)| d as f64 >= floor)
+        .filter(|(&l, &d)| d as f64 >= floor || owns_a_turn(l))
         .map(|(&l, _)| l)
         .collect();
     if big.is_empty() {
@@ -195,8 +213,15 @@ pub fn recluster(
     }
     let mut labels = agglomerative(&embs, num_speakers, threshold);
     if num_speakers.is_none() {
-        let durs: Vec<u64> = wins.iter().map(|(a, z, _)| z - a).collect();
-        labels = absorb_small(&embs, &durs, &labels, MIN_CLUSTER_MS, MIN_CLUSTER_FRAC);
+        labels = absorb_small(
+            &embs,
+            &wins,
+            turns,
+            &labels,
+            MIN_CLUSTER_MS,
+            MIN_CLUSTER_FRAC,
+            KEEP_TURN_MS,
+        );
     }
     Ok(relabel(turns, &wins, &labels))
 }
@@ -261,17 +286,43 @@ mod tests {
             v
         };
         let embs = vec![e(1.0, 0.0), e(0.0, 1.0), e(0.9, 0.2), e(0.1, 1.0)];
-        // Clusters 0 and 1 hold 60 s each; 7 (2 s) is near 0, 9 (1 s) near 1.
-        let out = absorb_small(
-            &embs,
-            &[60_000, 60_000, 2_000, 1_000],
-            &[0, 1, 7, 9],
-            10_000,
-            0.03,
-        );
+        // Turns 0 and 1 hold 60 s each; labels 7 (turn 2, 2 s) and 9
+        // (turn 3, 1 s) own no turn of 5 s or more.
+        let mut turns = [
+            turn(0, 60_000, 0),
+            turn(60_000, 120_000, 1),
+            turn(120_000, 122_000, 2),
+            turn(126_000, 127_000, 3),
+        ];
+        let wins = [
+            (0, 60_000, 0),
+            (60_000, 120_000, 1),
+            (120_000, 122_000, 2),
+            (126_000, 127_000, 3),
+        ];
+        let out = absorb_small(&embs, &wins, &turns, &[0, 1, 7, 9], 10_000, 0.03, 5_000);
         assert_eq!(out, vec![0, 1, 0, 1]);
-        // Nothing large enough: everything joins the largest cluster.
-        let out = absorb_small(&embs[..2], &[3_000, 2_000], &[4, 5], 10_000, 0.0);
+        // A short speaker who owns a whole 6 s turn is kept.
+        turns[2].end_ms = 126_000;
+        let wins6 = [
+            (0, 60_000, 0),
+            (60_000, 120_000, 1),
+            (120_000, 126_000, 2),
+            (126_000, 127_000, 3),
+        ];
+        let out = absorb_small(&embs, &wins6, &turns, &[0, 1, 7, 9], 10_000, 0.03, 5_000);
+        assert_eq!(out, vec![0, 1, 7, 1]);
+        // Nothing kept: everything joins the largest cluster (4, 60 s).
+        let wins2 = [(0, 60_000, 0), (60_000, 90_000, 1)];
+        let out = absorb_small(
+            &embs[..2],
+            &wins2,
+            &turns[..2],
+            &[4, 5],
+            200_000,
+            0.0,
+            200_000,
+        );
         assert_eq!(out, vec![4, 4]);
     }
 
