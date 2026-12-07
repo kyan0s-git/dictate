@@ -163,7 +163,7 @@ Every transition is written to the `session_events` table **before** it takes ef
 | Source | Windows | macOS | Linux |
 |---|---|---|---|
 | Microphone | WASAPI (cpal) | CoreAudio (cpal) | PipeWire / PulseAudio / ALSA (cpal) |
-| System audio (calls) | WASAPI loopback | ScreenCaptureKit audio (macOS 13+) — needs Screen Recording permission | PipeWire monitor source |
+| System audio (calls) | WASAPI loopback | Core Audio process tap on an output device (macOS 14.6+, via cpal) — needs the System Audio Recording permission (`NSAudioCaptureUsageDescription`). Chosen over ScreenCaptureKit: no Screen Recording permission and the same capture path as the other platforms | PipeWire monitor source |
 | Per-app capture | WASAPI process loopback (Win 10 2004+) | ScreenCaptureKit app filter | PipeWire node filter |
 | File import | WAV, FLAC, MP3, M4A/AAC, Opus/OGG, MP4/MKV/WebM (audio track) via Symphonia; FFmpeg sidecar MAY be used for exotic formats |
 
@@ -583,7 +583,7 @@ Tauri 2 + **Svelte 5 + TypeScript**, Vite, Tailwind CSS with design tokens, Bits
 | **B** (typical) | 6–8 cores, 16 GB, integrated GPU/NPU | Moonshine v2 Medium streaming | Parakeet TDT 0.6B v3 int8 | Full + enhancement for embeddings | 3–4 B Q4 |
 | **C** (high) | Discrete GPU (CUDA/Metal/DirectML) or 32 GB | Same as B | Parakeet fp16 on GPU / ROVER accuracy mode | + optional overlap separation | 7–9 B Q4 |
 
-Minimum supported OS: Windows 10 22H2+, macOS 13+, Ubuntu 22.04+/Fedora 39+ (x86-64 with AVX2, or ARM64).
+Minimum supported OS: Windows 10 22H2+, macOS 14.2+ (system audio 14.6+; raised from 13 because cpal 0.18's Core Audio backend needs 14.2), Ubuntu 22.04+/Fedora 39+ (x86-64 with AVX2, or ARM64).
 
 ### 12.2 Techniques
 

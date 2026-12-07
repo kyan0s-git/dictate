@@ -14,6 +14,13 @@
 //! `--install` first downloads models with the app's installer (resumable,
 //! SHA-256 checked) into the `--models` directory.
 //!
+//! `--record DEVICE --play CMD` (build with `--features capture`) records
+//! each case live instead of importing it: `CMD` (with `{}` replaced by the
+//! audio path, e.g. `paplay -d meeting {}`) plays the file into an audio
+//! device while the app's capture loop records `DEVICE` through cpal, as in a
+//! real recording. `crates/dictate-bench/eval/record-linux.sh` sets this up
+//! with a PulseAudio null sink.
+//!
 //! Builds sets with `crates/dictate-bench/eval/make_sets.py`.
 
 use dictate_align::SpeakerTurn;
@@ -38,6 +45,8 @@ struct Args {
     cases: Option<BTreeSet<String>>,
     out: Option<PathBuf>,
     install: Vec<String>,
+    /// (capture device, player command) for live recording.
+    record: Option<(String, String)>,
 }
 
 fn arg_err(m: &str) -> DictateError {
@@ -84,6 +93,11 @@ fn parse_args() -> Result<Args> {
             .get("install")
             .map(|c| c.split(',').map(str::to_string).collect())
             .unwrap_or_default(),
+        record: match (m.get("record"), m.get("play")) {
+            (Some(d), Some(p)) => Some((d.clone(), p.clone())),
+            (None, None) => None,
+            _ => return Err(arg_err("--record and --play go together")),
+        },
     })
 }
 
@@ -108,7 +122,7 @@ fn run() -> Result<()> {
     link_models(&a.models, &paths.models_dir())?;
     install_models(&paths, &a.install)?;
     let key = Key::generate();
-    let svc = Service::open(paths.clone(), key.clone())?;
+    let svc = std::sync::Arc::new(Service::open(paths.clone(), key.clone())?);
     let ws = svc.store()?.ensure_default_workspace()?.id;
     let mut sup = Supervisor::new(WorkerConfig {
         exe: a
@@ -130,7 +144,16 @@ fn run() -> Result<()> {
         let audio = a.sets.join(c["audio"].as_str().unwrap_or_default());
         let secs = c["seconds"].as_f64().unwrap_or(0.0);
         eprintln!("== {name} ({secs:.0} s)");
-        let r = eval_case(&svc, &mut sup, &ws, name, &audio, &a.sets, secs);
+        let r = eval_case(
+            &svc,
+            &mut sup,
+            &ws,
+            name,
+            &audio,
+            &a.sets,
+            secs,
+            a.record.as_ref(),
+        );
         match r {
             Ok(v) => {
                 eprintln!("   {}", summary(&v));
@@ -202,6 +225,59 @@ fn link_models(_src: &Path, _dst: &Path) -> Result<()> {
     ))
 }
 
+/// Record `audio` live: start the capture loop on `device`, run the player,
+/// then stop one second after it finishes.
+#[cfg(feature = "capture")]
+fn record_case(
+    svc: &std::sync::Arc<Service>,
+    ws: &str,
+    name: &str,
+    audio: &Path,
+    device: &str,
+    play: &str,
+) -> Result<SessionId> {
+    use dictate_service::capture_loop::{start, Sources};
+    let h = start(
+        svc.clone(),
+        ws.into(),
+        name.into(),
+        Sources {
+            mic: Some(Some(device.into())),
+            system: None,
+        },
+        None,
+        |_| {},
+        |r| eprintln!("   recording ended by itself: {:?}", r.err()),
+    )?;
+    let audio = audio.to_string_lossy();
+    let parts: Vec<String> = play
+        .split_whitespace()
+        .map(|p| p.replace("{}", &audio))
+        .collect();
+    let (cmd, args) = parts
+        .split_first()
+        .ok_or_else(|| arg_err("empty --play command"))?;
+    let status = std::process::Command::new(cmd).args(args).status()?;
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let id = h.stop()?;
+    if !status.success() {
+        return Err(DictateError::Device(format!("player failed: {status}")));
+    }
+    Ok(id)
+}
+
+#[cfg(not(feature = "capture"))]
+fn record_case(
+    _svc: &std::sync::Arc<Service>,
+    _ws: &str,
+    _name: &str,
+    _audio: &Path,
+    _device: &str,
+    _play: &str,
+) -> Result<SessionId> {
+    Err(arg_err("--record needs: cargo build --features capture"))
+}
+
 fn summary(v: &Value) -> String {
     let f = |k: &str| {
         v[k].as_f64()
@@ -220,17 +296,26 @@ fn summary(v: &Value) -> String {
 
 #[allow(clippy::too_many_arguments)]
 fn eval_case(
-    svc: &Service,
+    svc: &std::sync::Arc<Service>,
     sup: &mut Supervisor,
     ws: &str,
     name: &str,
     audio: &Path,
     sets: &Path,
     secs: f64,
+    record: Option<&(String, String)>,
 ) -> Result<Value> {
     let t0 = Instant::now();
-    let id: SessionId = import_file(svc, ws, audio)?;
-    let import_s = t0.elapsed().as_secs_f64();
+    let id: SessionId = match record {
+        None => import_file(svc, ws, audio)?,
+        Some((device, play)) => record_case(svc, ws, name, audio, device, play)?,
+    };
+    // A live recording takes as long as the audio; only count the rest.
+    let import_s = if record.is_some() {
+        0.0
+    } else {
+        t0.elapsed().as_secs_f64()
+    };
 
     let t1 = Instant::now();
     let mut stages: Vec<Value> = Vec::new();

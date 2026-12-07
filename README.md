@@ -15,7 +15,7 @@ running and releasing.
 | Encrypted library (SQLCipher database, per-session data keys for audio and transcripts so deleting a session crypto-shreds it, master key in the OS keychain or an Argon2id passphrase-wrapped key file) | Implemented, tested |
 | Crash-safe audio spool, recovery on launch, retention sweeps | Implemented, tested |
 | Recording (mic + system audio on Windows/Linux via cpal) with live captions | Implemented; **not tested on real audio hardware yet** |
-| macOS system audio (ScreenCaptureKit) | **Not implemented** (mic only) |
+| macOS system audio (Core Audio process tap via cpal 0.18, macOS 14.6+) | Implemented; compiled in CI, **not tested on a Mac** |
 | Import of audio files (symphonia) | Implemented, tested end to end in the app |
 | Final pass: VAD, Parakeet / Moonshine ASR, pyannote segmentation + WeSpeaker diarization, alignment | Implemented (sherpa-onnx), tested end to end with real models |
 | Live online diarization | Not implemented (speakers appear after the final pass) |

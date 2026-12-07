@@ -25,8 +25,14 @@ impl WerStats {
     }
 }
 
-/// Lowercase, strip punctuation (keeping apostrophes), collapse whitespace —
-/// the usual normalisation for leaderboard-style WER.
+/// Hesitations that conversational references transcribe and ASR models
+/// usually omit; scored as nothing on both sides, as the Whisper and NIST
+/// normalisers do.
+const FILLERS: &[&str] = &["uh", "um", "hmm", "mm", "mhm", "ah", "er", "erm", "eh"];
+
+/// Lowercase, strip punctuation (keeping apostrophes), drop hesitation
+/// fillers, collapse whitespace — the usual
+/// normalisation for leaderboard-style WER.
 pub fn normalize(s: &str) -> Vec<String> {
     s.to_lowercase()
         .chars()
@@ -39,6 +45,7 @@ pub fn normalize(s: &str) -> Vec<String> {
         })
         .collect::<String>()
         .split_whitespace()
+        .filter(|w| !FILLERS.contains(w))
         .map(String::from)
         .collect()
 }
@@ -71,5 +78,12 @@ mod tests {
         assert_eq!((s.substitutions, s.insertions, s.deletions), (1, 1, 0));
         assert!((s.wer() - 2.0 / 6.0).abs() < 1e-9);
         assert_eq!(score("", "").wer(), 0.0);
+    }
+
+    #[test]
+    fn fillers_are_ignored() {
+        let s = score("Um, so the uh plan is fine. Hmm.", "so the plan is fine");
+        assert_eq!(s.reference_words, 5);
+        assert_eq!(s.wer(), 0.0);
     }
 }

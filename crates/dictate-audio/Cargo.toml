@@ -23,7 +23,7 @@ opus = "0.3"
 tracing.workspace = true
 serde.workspace = true
 fs2 = "0.4"
-cpal = { version = "0.15", optional = true }
+cpal = { version = "0.18", optional = true }
 rtrb = { version = "0.3", optional = true }
 
 [dev-dependencies]

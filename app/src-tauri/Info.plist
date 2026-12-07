@@ -4,5 +4,7 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Dictate records your microphone to transcribe it on this computer.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Dictate records system audio (for example the other side of a call) to transcribe it on this computer.</string>
 </dict>
 </plist>

@@ -21,7 +21,7 @@ env:
   # audiopus_sys vendors an Opus CMakeLists that CMake 4 rejects.
   CMAKE_POLICY_VERSION_MINIMUM: "3.5"
   # Native code must target the app's minimum macOS (tauri.conf.json), not the runner's.
-  MACOSX_DEPLOYMENT_TARGET: "13.0"
+  MACOSX_DEPLOYMENT_TARGET: "14.2"
 
 jobs:
   rust:
@@ -76,6 +76,21 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: tests
         run: cargo test --workspace --locked
+      - name: Live capture through PulseAudio (real cpal/ALSA path)
+        if: runner.os == 'Linux'
+        env:
+          DICTATE_TEST_CAPTURE_DEVICE: Playback/recording through the PulseAudio sound server
+          DICTATE_TEST_PLAY: paplay -d meeting {}
+        run: |
+          sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils libasound2-plugins
+          pulseaudio --daemonize=yes --exit-idle-time=-1 -n \
+            --load=module-native-protocol-unix \
+            --load="module-null-sink sink_name=meeting sink_properties=device.description=Meeting"
+          for _ in $(seq 50); do pactl info >/dev/null 2>&1 && break; sleep 0.1; done
+          pactl set-default-source meeting.monitor
+          cargo test -p dictate-service --features capture --test live_capture --locked -- --nocapture
+          pulseaudio --kill
+
       # llama.cpp must not share a build with the worker or app (see
       # docs/adr/0001-llm-sidecar.md), so the LLM host is checked on its own.
       - name: LLM host (llama feature, separate build)
