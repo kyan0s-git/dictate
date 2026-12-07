@@ -25,15 +25,32 @@
     }
   }
 
+  async function togglePause() {
+    try {
+      if (app.recorder?.paused) await api.resumeRecording();
+      else await api.pauseRecording();
+    } catch (e) {
+      app.notify(errText(e), "error");
+    }
+  }
+
   const processing = $derived(Object.keys(app.progress).length);
 </script>
 
 <nav aria-label="Main">
   <div class="brand">Dictate</div>
   {#if app.recorder}
-    <button class="rec live" onclick={() => (app.view = { name: "record" })}>
-      ● {app.recorder.paused ? "Paused" : "Recording"} {clock(app.recorder.elapsed_ms)}
-    </button>
+    <div class="recrow">
+      <button class="rec live" onclick={() => (app.view = { name: "record" })}>
+        {app.recorder.paused ? "❚❚ Paused" : "● Recording"} {clock(app.recorder.elapsed_ms)}
+      </button>
+      <button
+        class="ghost"
+        onclick={togglePause}
+        aria-label={app.recorder.paused ? "Resume recording" : "Pause recording"}
+        title={app.recorder.paused ? "Resume recording" : "Pause recording"}
+      >{app.recorder.paused ? "▶" : "❚❚"}</button>
+    </div>
   {:else}
     <button class="rec" onclick={() => (app.view = { name: "record" })}>● New recording</button>
   {/if}
@@ -80,4 +97,6 @@
   .spacer { flex: 1; }
   @keyframes pulse { 50% { opacity: 0.75; } }
   @media (prefers-reduced-motion: reduce) { .live { animation: none; } }
+  .recrow { display: flex; gap: 4px; align-items: stretch; }
+  .recrow .live { flex: 1; }
 </style>

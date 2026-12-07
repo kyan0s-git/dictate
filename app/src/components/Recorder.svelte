@@ -71,9 +71,32 @@
     }
   }
 
-  async function togglePause() {
-    if (rec?.paused) await api.resumeRecording();
-    else await api.pauseRecording();
+  // Paused/recording as the user last asked for it, shown at once; the next
+  // status event from the recorder confirms it.
+  let pauseWanted = $state<boolean | null>(null);
+  let pausing = $state(false);
+  const paused = $derived(pauseWanted ?? rec?.paused ?? false);
+  $effect(() => {
+    if (rec && pauseWanted !== null && rec.paused === pauseWanted) pauseWanted = null;
+  });
+
+  async function setPaused(want: boolean) {
+    if (pausing || busy || want === paused) return;
+    pausing = true;
+    pauseWanted = want;
+    try {
+      if (want) await api.pauseRecording();
+      else await api.resumeRecording();
+    } catch (e) {
+      pauseWanted = null;
+      app.notify(errText(e), "error");
+    } finally {
+      pausing = false;
+    }
+  }
+
+  function togglePause() {
+    return setPaused(!paused);
   }
 
   async function markNow() {
@@ -140,15 +163,22 @@
 {:else}
   <div class="stack">
     <header class="row">
-      <span class="chip rec" aria-live="polite">● {rec?.paused ? "Paused" : "Recording"}</span>
-      <span class="time" aria-label="Elapsed time">{clock(rec?.elapsed_ms ?? 0)}</span>
+      <span class="chip rec" class:paused aria-live="polite">{paused ? "❚❚ Paused" : "● Recording"}</span>
+      <span class="time" class:muted={paused} aria-label="Elapsed time">{clock(rec?.elapsed_ms ?? 0)}</span>
       <span class="spacer"></span>
-      <button onclick={markNow} title="Bookmark this moment (M)">Bookmark</button>
-      <button onclick={togglePause} title="Pause or resume (Space)">{rec?.paused ? "Resume" : "Pause"}</button>
-      <button class="primary" onclick={stop} disabled={busy}>Stop and process</button>
+      <button onclick={markNow} disabled={paused} title="Bookmark this moment (M)">Bookmark</button>
+      {#if paused}
+        <button class="primary" onclick={() => setPaused(false)} disabled={pausing || busy} title="Resume recording (Space)">▶ Resume</button>
+      {:else}
+        <button onclick={() => setPaused(true)} disabled={pausing || busy} title="Pause recording (Space)">❚❚ Pause</button>
+      {/if}
+      <button class:primary={!paused} onclick={stop} disabled={busy} title="Stop recording and make the transcript and notes">■ Stop and process</button>
     </header>
+    {#if paused}
+      <p class="small muted" role="status">Paused — nothing is being recorded. Resume to continue the same recording, or stop to process what you have.</p>
+    {/if}
 
-    <div class="levels">
+    <div class="levels" class:idle={paused}>
       {#each rec?.levels_dbfs ?? [] as db, i (i)}
         <div class="lv">
           <span class="small muted">{i === 0 && useMic ? "Mic" : "Computer"}</span>
@@ -181,6 +211,8 @@
   .consent { padding: 8px; border-radius: 8px; background: var(--chip); }
   .time { font-variant-numeric: tabular-nums; font-size: 1.4rem; font-weight: 600; }
   .levels { display: grid; gap: 6px; }
+  .levels.idle { opacity: 0.35; }
+  .chip.paused { background: var(--chip); color: var(--warn); }
   .lv { display: grid; grid-template-columns: 70px 1fr; align-items: center; gap: 8px; }
   .captions { min-height: 300px; max-height: 60vh; overflow: auto; font-size: 1.05rem; }
   .partial { color: var(--muted); font-style: italic; }
