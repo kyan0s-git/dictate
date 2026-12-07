@@ -419,6 +419,7 @@ mod tests {
             cluster_threshold: None,
             archive: None,
             tiers: vec![dictate_core::Tier::A],
+            fallback_tiers: vec![],
             languages: vec![],
             files: vec![ModelFile {
                 path: "m.onnx".into(),

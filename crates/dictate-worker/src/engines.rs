@@ -261,12 +261,17 @@ fn sherpa_engines(
     // keeps it (docs/BENCHMARKS.md), so an installed Moonshine model backs
     // it up on sparse chunks.
     let fallback_asr: Option<Box<dyn AsrEngine>> = if asr.prefers_single_speaker_chunks() {
-        match models.iter().find(|m| {
-            matches!(m.entry.role, Role::FinalAsr | Role::LiveAsr)
-                && m.entry.kind == "moonshine"
-                && m.entry.id != asr_m.entry.id
-                && m.entry.id.contains("base")
-        }) {
+        let candidates = || {
+            models.iter().filter(|m| {
+                m.entry.role == Role::FinalAsr
+                    && !m.entry.fallback_tiers.is_empty()
+                    && m.entry.id != asr_m.entry.id
+            })
+        };
+        match candidates()
+            .find(|m| m.entry.fallback_tiers.contains(&tier))
+            .or_else(|| candidates().next())
+        {
             Some(m) => {
                 summary.push(format!("fallback asr: {}", m.entry.id));
                 Some(Box::new(build_sherpa_asr(m, threads)?))
@@ -367,6 +372,7 @@ mod tests {
                 cluster_threshold: None,
                 archive: None,
                 tiers: vec![],
+                fallback_tiers: vec![],
                 languages: vec![],
                 files: vec![
                     f("uncached_decode.int8.onnx"),

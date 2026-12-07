@@ -97,6 +97,10 @@
       "tiers": [
         "A"
       ],
+      "fallback_tiers": [
+        "B",
+        "C"
+      ],
       "languages": [
         "en"
       ],

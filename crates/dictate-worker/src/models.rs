@@ -55,6 +55,11 @@ pub struct ModelEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster_threshold: Option<f32>,
     pub tiers: Vec<Tier>,
+    /// Tiers on which this recogniser is also installed as the fallback for
+    /// chunks the tier's own final ASR model returns almost nothing for
+    /// (`dictate_asr::longform::transcribe_long_with`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_tiers: Vec<Tier>,
     pub languages: Vec<String>,
     pub files: Vec<ModelFile>,
     /// A `.tar.bz2` the files with a `member` come from (some publishers,
@@ -165,6 +170,13 @@ pub fn defaults_for<'a>(manifest: &'a Manifest, tier: Tier, language: &str) -> V
         by_role.entry(m.role).or_insert(m);
     }
     let mut v: Vec<_> = by_role.into_values().collect();
+    for m in &manifest.models {
+        let lang_ok =
+            m.languages.is_empty() || m.languages.iter().any(|l| l == language || l == "*");
+        if lang_ok && m.fallback_tiers.contains(&tier) && !v.iter().any(|x| x.id == m.id) {
+            v.push(m);
+        }
+    }
     v.sort_by_key(|m| format!("{:?}", m.role));
     v
 }
@@ -204,6 +216,7 @@ mod tests {
             cluster_threshold: None,
             archive: None,
             tiers: vec![Tier::A],
+            fallback_tiers: vec![],
             languages: vec![],
             files: vec![ModelFile {
                 path: "a.onnx".into(),
@@ -246,6 +259,17 @@ mod bundled {
                 assert!(f.url.starts_with("https://"), "{}", f.url);
                 assert!(f.size > 0);
             }
+        }
+        // Parakeet's tiers also install Moonshine base as its fallback.
+        for tier in [Tier::B, Tier::C] {
+            let ids: Vec<&str> = defaults_for(&m, tier, "en")
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect();
+            assert!(
+                ids.contains(&"parakeet-tdt-0.6b-v3-int8")
+                    && ids.contains(&"moonshine-base-en-int8")
+            );
         }
         for tier in [Tier::A, Tier::B, Tier::C] {
             let roles: Vec<Role> = defaults_for(&m, tier, "en")
