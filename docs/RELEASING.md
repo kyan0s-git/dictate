@@ -10,6 +10,7 @@ Releases are cut by GitHub Actions. You never edit version numbers by hand.
    - `patch`, `minor`, `major`: forced.
    - `prerelease`: `0.3.0 → 0.3.1-beta.0 → 0.3.1-beta.1` (the identifier comes from `preid`, e.g. `rc`).
    - `release`: drops the pre-release suffix (`0.3.1-rc.2 → 0.3.1`).
+   - `current`: first release only (no `v*` tag yet). Tags the version already in the files, e.g. `v0.1.0`, and keeps a hand-written changelog section for it.
 3. Keep **draft** ticked to review the release before it goes public; untick it to publish as soon as the builds finish.
 
 The workflow then:

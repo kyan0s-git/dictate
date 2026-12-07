@@ -53,6 +53,10 @@ if (level === "auto" && commits.length === 0) {
   console.error(`Nothing to release: no commits since ${lastTag}.`);
   process.exit(2);
 }
+if (level === "current" && lastTag) {
+  console.error(`"current" is only for the first release; ${lastTag} already exists.`);
+  process.exit(2);
+}
 const effective = level === "auto" ? levelFromCommits(commits, current) : level;
 const next = bump(current, effective, preid);
 const tag = `v${next}`;
@@ -65,12 +69,17 @@ try {
 }
 
 // Cargo (read the workspace crates BEFORE rewriting Cargo.toml)
+const unchanged = next === current;
 const meta = JSON.parse(execFileSync("cargo", ["metadata", "--no-deps", "--format-version", "1"], { cwd: root, encoding: "utf8" }));
 const names = meta.packages.filter((p) => p.version === current).map((p) => p.name);
-write("Cargo.toml", setCargoWorkspaceVersion(cargoToml, next));
-const cargoLock = setCargoLockVersions(read("Cargo.lock"), names, next);
-if (names.length === 0 || cargoLock === read("Cargo.lock")) throw new Error("Cargo.lock: no workspace crate versions were updated");
-write("Cargo.lock", cargoLock);
+if (!unchanged) {
+  write("Cargo.toml", setCargoWorkspaceVersion(cargoToml, next));
+  const cargoLock = setCargoLockVersions(read("Cargo.lock"), names, next);
+  if (names.length === 0 || cargoLock === read("Cargo.lock")) throw new Error("Cargo.lock: no workspace crate versions were updated");
+  write("Cargo.lock", cargoLock);
+} else if (names.length === 0) {
+  throw new Error(`no workspace crate has version ${current}`);
+}
 
 // npm + Tauri
 const pkg = JSON.parse(read("app/package.json"));
@@ -88,15 +97,21 @@ write("app/src-tauri/tauri.conf.json", confNext);
 
 // Changelog
 const date = new Date().toISOString().slice(0, 10);
-const section = changelog(next, date, commits);
+let section = changelog(next, date, commits);
 let log;
 try {
   log = read("CHANGELOG.md");
 } catch {
   log = "# Changelog\n\nAll notable changes to Dictate. Generated from conventional commits by scripts/bump-version.mjs.\n\n";
 }
-const marker = log.indexOf("\n## ");
-log = marker >= 0 ? `${log.slice(0, marker + 1)}${section}${log.slice(marker + 1)}` : `${log.trimEnd()}\n\n${section}`;
+// A section for this version written by hand (e.g. for the first release) is kept.
+const existing = log.match(new RegExp(`^## ${next.replace(/\./g, "\\.")}( |$)[\\s\\S]*?(?=^## |(?![\\s\\S]))`, "m"));
+if (existing) {
+  section = existing[0];
+} else {
+  const marker = log.indexOf("\n## ");
+  log = marker >= 0 ? `${log.slice(0, marker + 1)}${section}${log.slice(marker + 1)}` : `${log.trimEnd()}\n\n${section}`;
+}
 write("CHANGELOG.md", log);
 if (notesOut) writeFileSync(notesOut, section);
 

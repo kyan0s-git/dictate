@@ -10,6 +10,7 @@ test("bump levels", () => {
   assert.equal(bump("0.1.1-beta.0", "prerelease"), "0.1.1-beta.1");
   assert.equal(bump("0.1.1-beta.3", "prerelease", "rc"), "0.1.1-rc.0");
   assert.equal(bump("0.1.1-beta.3", "release"), "0.1.1");
+  assert.equal(bump("0.1.0", "current"), "0.1.0");
   assert.equal(bump("0.1.1-beta.3", "patch"), "0.1.1");
   assert.throws(() => bump("0.1.0", "release"));
   assert.throws(() => bump("banana", "patch"));

@@ -37,6 +37,9 @@ export function bump(current, level, preid = "beta") {
       return format({ major: v.major, minor: v.minor + 1, patch: 0, pre: null });
     case "patch":
       return v.pre ? format({ ...v, pre: null }) : format({ ...v, patch: v.patch + 1, pre: null });
+    case "current":
+      // First release: tag the version already in the files.
+      return format(v);
     case "release":
       if (!v.pre) throw new Error(`${current} is not a prerelease`);
       return format({ ...v, pre: null });
