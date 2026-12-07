@@ -37,7 +37,7 @@ pub const FINAL_PASS_BUDGET_RTF: f32 = 0.17;
 /// LibriSpeech cases (2,024 s of audio) on a 4-vCPU x86-64 cloud VM with
 /// 16 GB RAM and no GPU (docs/BENCHMARKS.md). Tier C runs the same speech
 /// models as B (it differs in the notes LLM).
-const REF_FINAL_RTF: [f32; 3] = [0.168, 0.215, 0.215];
+const REF_FINAL_RTF: [f32; 3] = [0.164, 0.199, 0.199];
 
 /// The throughput probe (`dictate_bench::hardware::throughput_rtf`) on the
 /// reference VM that measured [`REF_FINAL_RTF`]: median of 15 runs of
@@ -141,15 +141,15 @@ mod tests {
 
     #[test]
     fn reference_machine_is_tier_a() {
-        // The machine the constants were measured on: B would take 0.215.
+        // The machine the constants were measured on: B would take 0.199.
         let m = p(4, 16_000, false, Some(REF_PROBE_RTF));
         assert_eq!(m.tier(), Tier::A);
-        assert_eq!(m.predicted_final_rtf(Tier::B), Some(0.215));
+        assert_eq!(m.predicted_final_rtf(Tier::B), Some(0.199));
     }
 
     #[test]
     fn faster_machines_move_up() {
-        // 1.5x the reference throughput: B at 0.143 fits the budget.
+        // 1.5x the reference throughput: B at 0.133 fits the budget.
         assert_eq!(
             p(8, 16_000, false, Some(REF_PROBE_RTF / 1.5)).tier(),
             Tier::B
@@ -177,9 +177,9 @@ mod tests {
         // Real B jobs ran slower than the budget: drop to A.
         m.measured_final_rtf = vec![(Tier::B, 0.25)];
         assert_eq!(m.tier(), Tier::A);
-        // Fast A jobs predict B by the reference ratio: 0.1 * 0.215/0.168.
+        // Fast A jobs predict B by the reference ratio: 0.1 * 0.199/0.164.
         m.measured_final_rtf = vec![(Tier::A, 0.1)];
-        assert!((m.predicted_final_rtf(Tier::B).unwrap_or(0.0) - 0.128).abs() < 1e-3);
+        assert!((m.predicted_final_rtf(Tier::B).unwrap_or(0.0) - 0.121).abs() < 1e-3);
         assert_eq!(m.tier(), Tier::B);
     }
 

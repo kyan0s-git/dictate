@@ -1,13 +1,13 @@
 # Benchmarks
 
-Status: **an end-to-end accuracy eval exists and has been run on one cloud VM (results below); nothing has been measured on reference laptops yet.** Spec §13 lists the targets (final-pass WER ≤ 8 % on clean English, DER, real-time factors and RAM per tier).
+Status: an end-to-end eval runs the real product path over LibriSpeech-built meetings and three real AMI meetings. It has been run on one cloud VM (results below). The hardware tiers are calibrated from that VM and then correct themselves from each machine's own measured speed. **Nothing has been measured on the reference laptops in spec §13 yet.**
 
 ## Tools
 
 `dictate-bench` (crate `crates/dictate-bench`):
 
 ```bash
-cargo run -p dictate-bench -- probe
+cargo run --release -p dictate-bench -- probe
 ```
 
 ```bash
@@ -18,76 +18,105 @@ cargo run -p dictate-bench -- wer reference.txt hypothesis.txt
 cargo run -p dictate-bench -- der reference.json hypothesis.json
 ```
 
-- `wer` normalises case and punctuation, then reports WER with substitution, deletion and insertion counts.
-- `der` takes speaker-turn lists (`[{ "start_ms": 0, "end_ms": 1000, "speaker": 0, "confidence": 1.0 }, ...]`) and scores them with optimal speaker mapping and 10 ms frames, with no collar. Overlapped speech counts once per speaker.
-- `probe` is the first-run hardware probe that picks tier A, B or C.
+- `wer` ignores case, punctuation and filler words (*uh, um, hmm, mm, mhm, ah, er, erm, eh*), then reports WER with substitution, deletion and insertion counts.
+- `der` takes speaker-turn lists (`[{ "start_ms": 0, "end_ms": 1000, "speaker": 0, "confidence": 1.0 }, ...]`) and scores them with optimal speaker mapping on 10 ms frames, with no collar. Overlapped speech counts once per speaker.
+- `probe` prints the hardware profile and the tier it selects.
 
-## Hardware probe: not calibrated
+## Hardware tiers
 
-The probe reads core count and RAM and times a short matrix-multiply workload sized like one second of a ~100M-parameter encoder. It does not detect GPUs yet (the app passes `has_gpu = false`). The current rule (`HardwareProfile::tier` in `dictate-core`) is: C needs 32 GB RAM, 12+ logical cores and a score under 0.08; B needs 15 GB, 6+ cores and the same score; everything else is A. These thresholds are **placeholders**. On a cloud VM the workload measured about 0.005, which says little about laptops. Until it is calibrated, users can override the tier in Settings → Models, and the override is saved in the library.
+A tier is chosen if its default speech models are predicted to finish the final pass (diarization + ASR) within the spec §12.3 budget: **real-time factor 0.17** (10 minutes for a 60-minute recording). The tier also needs enough RAM: B 12 GB, C 24 GB. C also needs a GPU for the notes LLM (Metal on Apple Silicon) or at least 12 cores. The highest tier that passes wins (`HardwareProfile::tier` in `dictate-core`).
 
-To calibrate, run `probe` together with an end-to-end final pass of a fixed 10-minute recording on each reference machine listed in §13 (Tier A x86, Tier A ARM/M1, Tier B Windows laptop). Set the thresholds so that each tier meets the §12.3 budgets, then record the results here.
+The predicted final-pass RTF comes from these sources, best first:
 
-## End-to-end eval (LibriSpeech, 13 cases)
+1. **The machine's own measurement.** After every recording or import of 60 s or more, the worker times the final pass and stores a moving average (70 % old, 30 % new) per tier in the library's settings (`perf.final_rtf.<tier>`). A machine that turns out slower than predicted drops a tier; a faster one moves up.
+2. **Another tier's measurement on this machine,** scaled by the reference ratio between the tiers.
+3. **The probe,** used until real jobs have run: reference RTF × (this machine's probe ÷ reference probe).
 
-How to build the sets and run the eval: [`crates/dictate-bench/eval/README.md`](../crates/dictate-bench/eval/README.md). Each case is imported through `Service::import_file` and finalised by the real worker (ASR, diarization, alignment, Qwen3-1.7B notes and Opus transcode), exactly as the app does it. The audio is LibriSpeech test-clean and test-other (CC-BY-4.0) with a fixed seed. The "meetings" are **synthetic**: utterances from different speakers are concatenated, with optional overlap or 10 dB babble noise. They are not real conversations, so DER here is optimistic about real meetings in some ways and pessimistic in others.
+The probe runs a naive matrix multiply on every core at once (whole-machine throughput, because ASR and diarization use all cores). It takes the best of five 0.3 s rounds and takes about 1.5 s in total. Reference values, from the eval below on a 4-vCPU x86-64 cloud VM with 16 GB RAM and no GPU:
 
-Setup: a 4-vCPU Linux cloud VM with no GPU, release build, default thread count. WER and DER are in %. DER uses no collar and is scored on the final transcript's speaker turns. "Diarizer-only DER" scores the diarizer's raw turns before alignment. RTF is wall-clock finalisation time divided by audio length, including LLM notes. **v1** is the first pipeline. **Final** is the pipeline after the fixes the eval led to (see below).
+| | Tier A (Moonshine base) | Tier B / C (Parakeet TDT 0.6B v3) |
+|---|---|---|
+| final-pass RTF, 13 LibriSpeech cases (2,024 s) | 0.164 | 0.199 |
+| final-pass RTF, 3 AMI meetings (1,800 s) | 0.140 | 0.162 |
 
-### Tier A (Moonshine base int8)
+The reference probe value is 0.000182: the median of 15 idle runs, with a spread of ±20 % between runs on that VM. So that VM is tier A: B would take 0.199, over budget. A machine with 1.5× its throughput and 12 GB of RAM is tier B. Users can still override the tier in Settings → Models.
 
-| Case | WER v1 | WER final | DER v1 | DER final | diarizer-only DER | speakers (ref/found) | RTF |
-|---|---|---|---|---|---|---|---|
-| lecture-clean-1 | 4.3 | 4.0 | — | — | — | 1/1 | 0.404 |
-| lecture-clean-2 | 0.9 | 0.9 | — | — | — | 1/1 | 0.386 |
-| lecture-clean-3 | 3.5 | 3.5 | — | — | — | 1/1 | 0.366 |
-| lecture-other-1 | 5.5 | 5.5 | — | — | — | 1/1 | 0.462 |
-| lecture-other-2 | 4.8 | 4.8 | — | — | — | 1/1 | 0.319 |
-| meeting-2spk | 2.3 | 2.3 | 15.5 | 18.1 | 22.0 | 2/2 | 0.402 |
-| meeting-3spk | 5.0 | 5.0 | 8.8 | 10.8 | 14.5 | 3/3 | 0.446 |
-| meeting-4spk | 5.2 | 5.2 | 13.0 | 15.1 | 17.3 | 4/5 | 0.45 |
-| meeting-2spk-other | 5.9 | 6.9 | 5.3 | 7.0 | 13.3 | 2/2 | 0.342 |
-| meeting-2spk-overlap | 3.4 | 3.4 | 6.8 | 8.2 | 9.6 | 2/2 | 0.289 |
-| meeting-3spk-babble10db | 10.8 | 12.8 | 40.4 | 41.9 | 51.8 | 3/3 | 0.391 |
-| format-flac-48k-stereo | 4.5 | 4.8 | 3.5 | 5.7 | 8.2 | 2/2 | 0.38 |
-| format-mp3-44k-stereo | 4.8 | 4.8 | 3.5 | 6.0 | 9.4 | 2/2 | 0.38 |
+**Not yet done:** running the probe and a timed final pass on the §13 reference laptops (x86 tier A, Apple M1, Windows tier B). The self-measurement in step 1 is meant to correct the probe's error on those machines, but that has not been observed on real hardware.
 
-### Tier B (Parakeet TDT 0.6B v3 int8)
+## End-to-end eval
 
-| Case | WER v1 | WER final | DER v1 | DER final | diarizer-only DER | speakers (ref/found) | RTF |
-|---|---|---|---|---|---|---|---|
-| lecture-clean-1 | 2.8 | 2.8 | — | — | — | 1/1 | 0.439 |
-| lecture-clean-2 | 0.9 | 0.9 | — | — | — | 1/1 | 0.445 |
-| lecture-clean-3 | 3.5 | 3.5 | — | — | — | 1/1 | 0.412 |
-| lecture-other-1 | 3.6 | 3.6 | — | — | — | 1/1 | 0.562 |
-| lecture-other-2 | 1.5 | 1.5 | — | — | — | 1/1 | 0.397 |
-| meeting-2spk | 1.8 | 1.8 | 15.2 | 15.0 | 22.0 | 2/2 | 0.424 |
-| meeting-3spk | 3.9 | 3.9 | 9.5 | 9.5 | 14.5 | 3/3 | 0.487 |
-| meeting-4spk | 3.4 | 3.4 | 14.1 | 14.1 | 17.3 | 4/5 | 0.603 |
-| meeting-2spk-other | 29.0 | 3.8 | 25.2 | 4.9 | 13.3 | 2/2 | 0.448 |
-| meeting-2spk-overlap | 3.7 | 3.2 | 7.3 | 7.4 | 9.6 | 2/2 | 0.541 |
-| meeting-3spk-babble10db | 55.0 | 52.4 | 66.1 | 62.3 | 51.8 | 3/3 | 0.483 |
-| format-flac-48k-stereo | 1.3 | 1.3 | 4.4 | 4.4 | 8.2 | 2/2 | 0.565 |
-| format-mp3-44k-stereo | 0.6 | 0.6 | 4.5 | 4.5 | 9.4 | 2/2 | 0.525 |
+How to build the sets and run the eval: [`crates/dictate-bench/eval/README.md`](../crates/dictate-bench/eval/README.md). Each case is imported through `Service::import_file` and finalised by the real worker sidecar (VAD, diarization, ASR, alignment, Qwen3-1.7B notes, Opus transcode), exactly as in the app.
 
-### What the eval found and changed
+The sets:
 
-- **Parakeet dropped whole utterances when one chunk held two speakers** (meeting-2spk-other: 29 % WER, almost all deletions). Diarization now runs before ASR. For engines that prefer single-speaker chunks (Parakeet / NeMo transducer), speaker changes become chunk barriers, snapped to a VAD pause within ±1 s. A change with no nearby pause is dropped, because cutting mid-speech hurt the overlap case (13 %) in an experiment. Result: 29 % → 3.8 %.
-- **Moonshine has no word timestamps**, so its evenly spread word times now get remapped onto the VAD speech inside each chunk. This keeps words out of pauses.
-- **A repeated 7-24 word phrase** (decoder looping, seen in babble) is now collapsed per chunk and over the stitched transcript, next to the existing 1-6-gram loop guard.
-- A wrong hypothesis was ruled out on the way. The diarizer-only DER shows that Moonshine's speaker confusion comes from the diarizer, not from the word timing.
+- **LibriSpeech (13 cases):** test-clean and test-other utterances concatenated into lectures and 2–4-speaker "meetings", with optional overlap or 10 dB four-voice babble. Reference turns are trimmed to speech.
+- **AMI (3 cases):** the first 10 minutes of ES2004a, IS1009a and TS3003a (headset mix, four participants each, real crosstalk). Reference turns are BUT's "only_words" RTTMs. In the first 10 minutes of TS3003a the presenter speaks 490 s and the other three 18 s together.
 
-### Known weaknesses (not fixed)
+Setup: release build, 4 threads, the 4-vCPU VM above. WER and DER are in %. "DER now" uses no collar and scores the final transcript's speaker turns. "Diarizer-only DER" scores the diarizer's own turns. RTF includes LLM notes (about 20 s per case).
 
-- **Babble noise at 10 dB**: Parakeet degrades badly (52 % WER). Speech with no pauses gives the barriers nothing to snap to. Moonshine holds up better (12.8 %, v1 10.8 %).
-- **Diarization**: the 4-speaker case finds 5 speakers. Diarizer-only DER is 13-22 % on clean synthetic meetings and 52 % under babble. Confusion is the main term.
-- **Tier A DER rose about 2 points from v1 to final, all of it in "missed" time.** Confusion is unchanged (e.g. meeting-2spk 15.0 s vs 14.9 s). Words now sit only on detected speech, while the reference turns span whole utterances, including their leading and trailing silence. This is a scoring artifact, not a regression, but it should be fixed by trimming the reference to VAD speech before the numbers are treated as absolute.
-- RTF of 0.3-0.6 includes about 20 s of LLM notes per case. These figures come from a cloud VM, not the reference laptops in §13.
+"Before" means the pipeline as of the previous benchmark: sherpa-onnx's own clustering with WeSpeaker ResNet34. For tier B meetings, "before" also includes hard chunk barriers. Those earlier runs scored DER against untrimmed reference turns, so their DER is not comparable and is left out. **Speaker confusion time** does not depend on the trimming and is compared instead.
+
+### Tier A
+
+| Case | WER before | WER now | DER now | DER now, 250 ms collar | diarizer-only DER | confusion before → now (s) | speakers ref / found before → now | RTF |
+|---|---|---|---|---|---|---|---|---|
+| lecture-clean-1 | 4.0 | 4.0 | — | — | — | — | 1 / 1 → 1 | 0.46 |
+| lecture-clean-2 | 0.9 | 0.9 | — | — | — | — | 1 / 1 → 1 | 0.38 |
+| lecture-clean-3 | 3.5 | 3.5 | — | — | — | — | 1 / 1 → 1 | 0.35 |
+| lecture-other-1 | 5.5 | 5.5 | — | — | — | — | 1 / 1 → 1 | 0.43 |
+| lecture-other-2 | 4.8 | 4.8 | — | — | — | — | 1 / 1 → 1 | 0.30 |
+| meeting-2spk | 2.3 | 2.3 | 8.8 | 4.9 | 10.7 | 14.8 → 0.0 | 2 / 2 → 2 | 0.34 |
+| meeting-3spk | 5.0 | 5.0 | 9.0 | 3.7 | 7.1 | 3.9 → 0.0 | 3 / 3 → 3 | 0.42 |
+| meeting-4spk | 5.2 | 5.2 | 7.1 | 2.7 | 5.7 | 13.6 → 0.0 | 4 / 5 → 4 | 0.38 |
+| meeting-2spk-other | 6.9 | 6.9 | 8.0 | 4.2 | 8.5 | 0.2 → 0.0 | 2 / 2 → 2 | 0.34 |
+| meeting-2spk-overlap | 3.4 | 3.4 | 9.0 | 2.7 | 4.8 | 0.7 → 0.9 | 2 / 2 → 2 | 0.47 |
+| meeting-3spk-babble10db | 12.8 | 12.8 | 28.1 | 19.0 | 26.7 | 37.7 → 4.3 | 3 / 3 → 3 | 0.41 |
+| format-flac-48k-stereo | 4.8 | 4.8 | 2.8 | 0.7 | 2.8 | 0.0 → 0.0 | 2 / 2 → 2 | 0.40 |
+| format-mp3-44k-stereo | 4.8 | 4.8 | 2.7 | 0.8 | 4.0 | 0.0 → 0.0 | 2 / 2 → 2 | 0.39 |
+| ami-ES2004a | — | 37.0 | 36.4 | 26.3 | 25.0 | — → 11.0 | 4 / 4 | 0.38 |
+| ami-IS1009a | — | 27.7 | 31.3 | 20.6 | 24.5 | — → 29.6 | 4 / 4 | 0.36 |
+| ami-TS3003a | — | 19.4 | 14.3 | 9.4 | 11.8 | — → 4.6 | 4 / 1 | 0.24 |
+
+### Tier B
+
+| Case | WER before | WER now | DER now | DER now, 250 ms collar | diarizer-only DER | confusion before → now (s) | speakers ref / found before → now | RTF |
+|---|---|---|---|---|---|---|---|---|
+| lecture-clean-1 | 2.8 | 2.8 | — | — | — | — | 1 / 1 → 1 | 0.48 |
+| lecture-clean-2 | 0.9 | 0.9 | — | — | — | — | 1 / 1 → 1 | 0.47 |
+| lecture-clean-3 | 3.5 | 3.5 | — | — | — | — | 1 / 1 → 1 | 0.41 |
+| lecture-other-1 | 3.6 | 3.6 | — | — | — | — | 1 / 1 → 1 | 0.52 |
+| lecture-other-2 | 1.5 | 1.5 | — | — | — | — | 1 / 1 → 1 | 0.36 |
+| meeting-2spk | 1.8 | 1.8 | 7.7 | 3.0 | 10.7 | 14.2 → 0.0 | 2 / 2 → 2 | 0.39 |
+| meeting-3spk | 3.9 | 3.5 | 7.7 | 2.4 | 7.1 | 3.6 → 0.0 | 3 / 3 → 3 | 0.45 |
+| meeting-4spk | 3.4 | 3.4 | 8.1 | 2.7 | 5.7 | 14.0 → 0.0 | 4 / 5 → 4 | 0.41 |
+| meeting-2spk-other | 3.8 | 3.8 | 9.9 | 4.9 | 8.5 | 0.0 → 0.0 | 2 / 2 → 2 | 0.39 |
+| meeting-2spk-overlap | 3.2 | 3.4 | 8.9 | 2.5 | 4.8 | 0.5 → 1.0 | 2 / 2 → 2 | 0.41 |
+| meeting-3spk-babble10db | 35.5 | 39.3 | 45.6 | 38.9 | 26.7 | 25.3 → 2.9 | 3 / 3 → 3 | 0.46 |
+| format-flac-48k-stereo | 1.3 | 1.3 | 5.4 | 2.3 | 2.8 | 0.0 → 0.0 | 2 / 2 → 2 | 0.50 |
+| format-mp3-44k-stereo | 0.6 | 0.6 | 5.7 | 2.5 | 4.0 | 0.0 → 0.0 | 2 / 2 → 2 | 0.45 |
+| ami-ES2004a | — | 29.7 | 36.7 | 27.7 | 25.0 | — → 8.6 | 4 / 4 | 0.25 |
+| ami-IS1009a | — | 35.9 | 40.8 | 30.6 | 24.5 | — → 22.2 | 4 / 4 | 0.28 |
+| ami-TS3003a | — | 22.0 | 20.6 | 16.0 | 11.8 | — → 3.5 | 4 / 1 | 0.29 |
+
+## What changed and why
+
+- **Diarization: second-stage re-clustering** (`crates/dictate-diar/src/recluster.rs`). Sherpa's clustering has one global threshold, and on the dev meetings it was a knife edge: 0.5 split one speaker into two, 0.6 merged two real speakers. The pyannote first pass now provides turn boundaries only. Each turn is cut into about 3 s windows, which are embedded with **3D-Speaker CAM++** (it replaces WeSpeaker ResNet34). The windows are clustered with average linkage at a cosine distance of 0.7. Two choices were compared offline on a separate dev set (different LibriSpeech speakers, seed 11) and then checked on the test set and AMI above:
+  - *Embedding model.* CAM++, TitaNet-large, ResNet293 and WeSpeaker CAM++ were compared; CAM++ was best overall and clearly best under babble.
+  - *Small clusters.* On real meetings, average linkage leaves stray clusters of one or two windows: coughs, laughs and fragments of crosstalk. AMI ES2004a found 12 speakers instead of 4. A cluster with less than max(10 s, 3 %) of the speech joins its nearest large cluster, unless it holds an entire first-pass turn of at least 5 s. That exception keeps a participant who only says a sentence or two; the eval's format cases have one who speaks for 9 s.
+  - Result: speaker confusion went to 0 on every clean LibriSpeech meeting (it was 3.6–14.8 s). Under babble it fell from 25–38 s to 3–4 s. The 4-speaker meeting finds 4 speakers instead of 5. Two of the three AMI meetings find their 4 speakers; the third (TS3003a) finds the one participant who speaks 96 % of the time.
+- **Chunk barriers for Parakeet** (previous change, kept): a speaker change where the diarizer leaves a gap of at least 100 ms becomes a hard chunk cut, even with no VAD pause. Overlap starts are soft barriers, kept only if a VAD pause lies within ±1 s. Babble WER went from 52.4 % to 35.5 %. With the new diarizer's turns it is 39.3 %.
+- **Scoring:** reference turns are trimmed to speech, and filler words are ignored.
+
+## Known weaknesses
+
+- **Overlapped speech on real meetings.** AMI WER is 20–37 %, and deletions dominate. 27 % of reference words in ES2004a and IS1009a fall where two or more people talk at once, yet 55–70 % of the deleted words do. A single-channel recogniser transcribes at most one voice there, while the reference contains every voice. The interleaved reference adds a little more error. Separating overlapped voices before ASR would be a new pipeline stage and is not implemented.
+- **Parakeet under babble.** Tier B babble WER is 39 % (Moonshine: 12.8 %). Almost all of it is deletions: Parakeet drops a chunk when several voices are present. With the barriers, babble moved from the worst case to a bad one; it is not fixed. GTCRN denoising before ASR made it worse in an experiment and is not used for this.
+- **Tier B DER under babble (45.6 %)** is mostly missed speech, because those dropped words have no speaker. Diarizer-only DER is 26.7 %.
+- **AMI IS1009a** still has 22–30 s of speaker confusion. Its speakers overlap a lot, and the re-clustering windows straddle speaker changes.
+- All numbers come from one cloud VM, not the §13 laptops. RTF includes about 20 s of LLM notes per case.
 
 ## To do
 
-- Real multi-party recordings with reference turns (AMI headset mix, CC-BY-4.0), to replace the synthetic meetings.
-- Trim reference turns to VAD speech so that DER "missed" stops counting edge silence.
+- Probe and final-pass timings on the §13 reference machines.
 - The Opus 16 vs 24 kbps WER delta (spec §6).
 - A CI job that runs a short subset on release candidates and fails on a regression of more than 10 % (spec §13). It needs cached models in CI.
-- Hardware-probe calibration on the §13 reference machines (above).

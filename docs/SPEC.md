@@ -263,6 +263,8 @@ Target: robust in noise, handles overlap, unknown speaker count (1–20), long r
 4. **Reconstruction**: stitch windows to a global timeline; overlapped regions keep multiple labels.
 5. **Long recordings**: embeddings are computed streaming; clustering on ≤ ~20 k embeddings is cheap; beyond that, cluster in two stages (per-hour then global).
 
+*As implemented (v0.1):* sherpa-onnx's pyannote pipeline supplies turn boundaries; each turn is then re-embedded in ~3 s windows with 3D-Speaker CAM++ on the original (not enhanced) audio and re-clustered with average linkage (cosine distance 0.7), and clusters too small to be a participant are merged into their nearest neighbour. Overlap masking and enhanced-audio embeddings are not implemented. Measurements and the reasoning are in `docs/BENCHMARKS.md`.
+
 **Channel-aware shortcut (D8):** for call recordings, the mic channel is labelled "You" (with an echo/bleed check: if the remote voice leaks into the mic, use cross-channel energy to suppress it), and diarization runs only on the system-audio channel. For in-room meetings with a single mic, the full pipeline runs.
 
 **Live (provisional):** a streaming Sortformer-style model (≤ 4 speakers, low latency) or incremental clustering of embeddings. Labels may change in the final pass; the UI shows them as provisional.
