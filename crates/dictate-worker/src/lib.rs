@@ -8,4 +8,5 @@ pub mod overlap;
 pub mod paths;
 pub mod pipeline;
 pub mod protocol;
+pub mod roles;
 pub mod supervisor;

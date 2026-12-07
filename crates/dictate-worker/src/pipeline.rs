@@ -247,7 +247,22 @@ fn run_stages(
     sink: &mut dyn ProgressSink,
 ) -> Result<()> {
     let key = store.session_key(id)?;
-    let audio = load_audio(paths, &key, id)?;
+    let mut audio = load_audio(paths, &key, id)?;
+    // Quiet recordings (a far-away speaker, a low input gain) are brought
+    // up before VAD, diarization and ASR; the stored audio is unchanged.
+    let gain = {
+        let refs: Vec<&[f32]> = audio.iter().map(Vec::as_slice).collect();
+        dsp::speech_gain(&refs)
+    };
+    if gain > 1.0 {
+        tracing::info!(
+            gain_db = 20.0 * gain.log10(),
+            "quiet recording; raising its level"
+        );
+        for ch in &mut audio {
+            dsp::apply_gain(ch, gain);
+        }
+    }
     let duration_ms = audio.first().map_or(0, |c| c.len() as i64 * 1000 / 16_000);
     store.update_session_meta(id, None, None, Some(duration_ms))?;
     let channel_aware = audio.len() == 2;
@@ -469,6 +484,22 @@ fn run_stages(
         }
     };
 
+    let ws_kind = store
+        .workspaces()?
+        .into_iter()
+        .find(|w| w.id == session.workspace_id)
+        .map(|w| w.kind)
+        .unwrap_or_default();
+    let template_id = store
+        .setting(&format!("template:{id}"))?
+        .unwrap_or_else(|| {
+            if ws_kind == "course" {
+                "lecture".into()
+            } else {
+                "meeting".into()
+            }
+        });
+
     // ---- Alignment → final transcript -----------------------------------------
     let doc: TranscriptDoc = if job_done(store, id, "align")?.is_some() {
         sink.stage_done("align", true, None);
@@ -478,6 +509,9 @@ fn run_stages(
             .ok_or_else(|| DictateError::NotFound("final transcript".into()))?
     } else {
         store.upsert_job(id, "align", JobStatus::Running, None, None)?;
+        if channel_aware {
+            store.set_speaker_roles(id, None)?;
+        }
         let mut words: Vec<Word> = Vec::new();
         if channel_aware {
             let mut mic: Vec<Word> =
@@ -500,7 +534,22 @@ fn run_stages(
             words.extend(remote);
         } else {
             words = asr_cp.words.first().cloned().unwrap_or_default();
-            assign_speakers(&mut words, &diar.turns);
+            let mut turns = diar.turns.clone();
+            // Lectures: tell the teacher from classmates near the computer.
+            let roles = if template_id == "lecture" {
+                crate::roles::lecture_roles(&turns, &audio[0])
+            } else {
+                None
+            };
+            if let Some((r, merge)) = &roles {
+                for t in &mut turns {
+                    if merge.contains(&t.speaker.0) {
+                        t.speaker = SpeakerId(r.teacher);
+                    }
+                }
+            }
+            store.set_speaker_roles(id, roles.as_ref().map(|(r, _)| r))?;
+            assign_speakers(&mut words, &turns);
         }
         words.sort_by_key(|w| w.start_ms);
         // Confidence from agreement with the live draft (SPEC §5.4).
@@ -535,21 +584,6 @@ fn run_stages(
         sink.stage_done("notes", true, None);
     } else {
         store.upsert_job(id, "notes", JobStatus::Running, None, None)?;
-        let ws_kind = store
-            .workspaces()?
-            .into_iter()
-            .find(|w| w.id == session.workspace_id)
-            .map(|w| w.kind)
-            .unwrap_or_default();
-        let template_id = store
-            .setting(&format!("template:{id}"))?
-            .unwrap_or_else(|| {
-                if ws_kind == "course" {
-                    "lecture".into()
-                } else {
-                    "meeting".into()
-                }
-            });
         let template = Template::builtin(&template_id)
             .or_else(|| Template::builtin("meeting"))
             .ok_or_else(|| DictateError::Internal("templates".into()))?;
@@ -565,8 +599,29 @@ fn run_stages(
             }),
             None => "Unknown".into(),
         };
+        // Lecture notes follow the teacher. Classmates' side talk near the
+        // computer is left out; their questions (to the teacher) are kept.
+        let roles = store
+            .speaker_roles(id)?
+            .filter(|_| template.id == "lecture");
+        let segments: Vec<_> = doc
+            .segments
+            .iter()
+            .filter(|s| {
+                roles.as_ref().is_none_or(|r| {
+                    !s.speaker.is_some_and(|x| r.is_classmate(x.0)) || s.text().contains('?')
+                })
+            })
+            .cloned()
+            .collect();
+        if segments.len() < doc.segments.len() {
+            tracing::info!(
+                left_out = doc.segments.len() - segments.len(),
+                "classmates' side talk left out of lecture notes"
+            );
+        }
         let input = NotesInput {
-            segments: &doc.segments,
+            segments: &segments,
             template: &template,
             speaker_name: &speaker_name,
         };
@@ -577,10 +632,10 @@ fn run_stages(
                 Ok(n) => n,
                 Err(e) => {
                     tracing::warn!(code = %e.code(), "LLM notes failed; falling back to extractive");
-                    extractive::notes(&doc.segments, &template, 6)
+                    extractive::notes(&segments, &template, 6)
                 }
             },
-            None => extractive::notes(&doc.segments, &template, 6),
+            None => extractive::notes(&segments, &template, 6),
         };
         let items: Vec<NoteItemRow> = note
             .sections

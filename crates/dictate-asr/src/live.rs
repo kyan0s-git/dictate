@@ -28,12 +28,38 @@ impl Default for LiveConfig {
     fn default() -> Self {
         Self {
             frame: 480,
-            threshold_db: -42.0,
+            // Low enough for a quiet, far-away speaker; the adaptive noise
+            // floor (+9 dB) keeps steady room noise out.
+            threshold_db: -62.0,
             endpoint_silence_ms: 600,
             max_utterance_ms: 15_000,
             partial_every_ms: 1_000,
         }
     }
+}
+
+/// A quiet utterance brought up to about -20 dBFS (at most +30 dB, peaks
+/// limited), so a far-away speaker decodes as well as a near one.
+fn leveled(utt: &[f32]) -> std::borrow::Cow<'_, [f32]> {
+    let e = utt.iter().map(|s| s * s).sum::<f32>() / utt.len().max(1) as f32;
+    let db = 10.0 * e.max(1e-12).log10();
+    let gain_db = (-20.0 - db).clamp(0.0, 30.0);
+    if gain_db < 1.0 {
+        return std::borrow::Cow::Borrowed(utt);
+    }
+    let g = 10f32.powf(gain_db / 20.0);
+    std::borrow::Cow::Owned(
+        utt.iter()
+            .map(|s| {
+                let x = s * g;
+                if x.abs() <= 0.9 {
+                    x
+                } else {
+                    x.signum() * (0.9 + 0.1 * ((x.abs() - 0.9) / 0.1).tanh())
+                }
+            })
+            .collect(),
+    )
 }
 
 pub struct LiveTranscriber {
@@ -103,7 +129,8 @@ impl LiveTranscriber {
                 if self.silence_ms >= self.cfg.endpoint_silence_ms
                     || len_ms >= self.cfg.max_utterance_ms
                 {
-                    let words = engine.transcribe(&self.utt, self.utt_start_ms, &self.opts)?;
+                    let words =
+                        engine.transcribe(&leveled(&self.utt), self.utt_start_ms, &self.opts)?;
                     let words = crate::guards::apply(words, &[]);
                     if !words.is_empty() {
                         out.push(Caption::Final { words });
@@ -112,7 +139,8 @@ impl LiveTranscriber {
                     self.in_speech = false;
                 } else if self.since_partial_ms >= self.cfg.partial_every_ms {
                     self.since_partial_ms = 0;
-                    let words = engine.transcribe(&self.utt, self.utt_start_ms, &self.opts)?;
+                    let words =
+                        engine.transcribe(&leveled(&self.utt), self.utt_start_ms, &self.opts)?;
                     let text = words
                         .iter()
                         .map(|w| w.text.as_str())
@@ -135,7 +163,7 @@ impl LiveTranscriber {
     pub fn flush(&mut self, engine: &mut dyn AsrEngine) -> Result<Vec<Caption>> {
         let mut out = Vec::new();
         if !self.utt.is_empty() {
-            let words = engine.transcribe(&self.utt, self.utt_start_ms, &self.opts)?;
+            let words = engine.transcribe(&leveled(&self.utt), self.utt_start_ms, &self.opts)?;
             if !words.is_empty() {
                 out.push(Caption::Final { words });
             }
@@ -182,5 +210,35 @@ mod tests {
             finals[0][0].start_ms
         );
         Ok(())
+    }
+
+    #[test]
+    fn weak_far_speech_is_still_captioned() -> Result<()> {
+        // About -51 dBFS speech in a quiet (-86 dBFS) room: below the old
+        // fixed -42 dB threshold, well above this room's noise floor.
+        let mut eng = ScriptedEngine::words_per_second(3.0);
+        let mut lt = LiveTranscriber::new(LiveConfig::default(), DecodeOptions::default());
+        let mut caps = lt.push(&mut eng, &vec![0.00005; 16_000])?;
+        let speech: Vec<f32> = (0..16_000 * 3)
+            .map(|i| (i as f32 * 0.07).sin() * 0.004)
+            .collect();
+        for chunk in speech.chunks(1_600) {
+            caps.extend(lt.push(&mut eng, chunk)?);
+        }
+        caps.extend(lt.push(&mut eng, &vec![0.00005; 16_000])?);
+        assert!(caps.iter().any(|c| matches!(c, Caption::Final { .. })));
+        Ok(())
+    }
+
+    #[test]
+    fn quiet_utterances_are_leveled() {
+        let quiet = vec![0.001f32; 1_000];
+        let l = leveled(&quiet);
+        // -60 dBFS: raised by the full 30 dB, not all the way to -20.
+        assert!((l[0] - 0.0316).abs() < 0.001, "{}", l[0]);
+        let mid = leveled(&[0.01f32; 1_000]);
+        assert!((mid[0] - 0.1).abs() < 0.001, "{}", mid[0]);
+        let loud = vec![0.2f32; 10];
+        assert!(matches!(leveled(&loud), std::borrow::Cow::Borrowed(_)));
     }
 }

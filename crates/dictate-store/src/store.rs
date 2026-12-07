@@ -1,5 +1,5 @@
 use crate::blobs;
-use dictate_core::transcript::TranscriptDoc;
+use dictate_core::transcript::{SpeakerRoles, TranscriptDoc};
 use dictate_core::{
     DictateError, Result, SessionId, SessionSource, SessionState, TranscriptKind, Transition,
 };
@@ -572,6 +572,11 @@ impl Store {
         .map_err(db_err)?;
         tx.execute("DELETE FROM session WHERE id=?1", [id.to_string()])
             .map_err(db_err)?;
+        // Per-session settings (template choice, speaker roles).
+        for k in ["template", "roles"] {
+            tx.execute("DELETE FROM setting WHERE key=?1", [format!("{k}:{id}")])
+                .map_err(db_err)?;
+        }
         tx.commit().map_err(db_err)?;
         self.audit("user", "session.delete", &id.to_string())
     }
@@ -605,7 +610,50 @@ impl Store {
         Ok(())
     }
 
+    /// Display names: names the user gave, else "Teacher" / "Classmate N"
+    /// for a lecture whose roles were worked out (see [`Store::speaker_roles`]).
     pub fn speaker_names(&self, id: SessionId) -> Result<Vec<(u32, String)>> {
+        let mut names = self.speaker_display_names(id)?;
+        if let Some(r) = self.speaker_roles(id)? {
+            let mut labels = r.classmates.clone();
+            labels.push(r.teacher);
+            for l in labels {
+                if !names.iter().any(|(x, _)| *x == l) {
+                    if let Some(n) = r.default_name(l) {
+                        names.push((l, n));
+                    }
+                }
+            }
+            names.sort_by_key(|(l, _)| *l);
+        }
+        Ok(names)
+    }
+
+    pub fn speaker_roles(&self, id: SessionId) -> Result<Option<SpeakerRoles>> {
+        Ok(self
+            .setting(&format!("roles:{id}"))?
+            .and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    /// Save (or with `None`, clear) a session's speaker roles.
+    pub fn set_speaker_roles(&self, id: SessionId, roles: Option<&SpeakerRoles>) -> Result<()> {
+        let key = format!("roles:{id}");
+        match roles {
+            Some(r) => self.set_setting(
+                &key,
+                &serde_json::to_string(r).map_err(|e| DictateError::Internal(e.to_string()))?,
+            ),
+            None => {
+                self.conn
+                    .execute("DELETE FROM setting WHERE key=?1", [key])
+                    .map_err(db_err)?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Names the user gave speakers.
+    fn speaker_display_names(&self, id: SessionId) -> Result<Vec<(u32, String)>> {
         let mut st = self
             .conn
             .prepare("SELECT label, display_name FROM speaker WHERE session_id=?1 AND display_name IS NOT NULL ORDER BY label")
@@ -1012,6 +1060,32 @@ mod tests {
         assert!(s.session(sess.id).is_err());
         assert!(s.search("deadline", 10)?.is_empty());
         assert_eq!(AuditChain::verify(&s.audit_log()?), None);
+        Ok(())
+    }
+
+    #[test]
+    fn lecture_roles_name_speakers_until_renamed() -> Result<()> {
+        let (mut s, sess) = store()?;
+        assert!(s.speaker_names(sess.id)?.is_empty());
+        let roles = SpeakerRoles {
+            teacher: 1,
+            classmates: vec![3, 0],
+        };
+        s.set_speaker_roles(sess.id, Some(&roles))?;
+        assert_eq!(s.speaker_roles(sess.id)?, Some(roles));
+        s.rename_speaker(sess.id, 3, "Priya")?;
+        assert_eq!(
+            s.speaker_names(sess.id)?,
+            vec![
+                (0, "Classmate 1".to_string()),
+                (1, "Teacher".to_string()),
+                (3, "Priya".to_string()),
+            ]
+        );
+        s.set_setting(&format!("template:{}", sess.id), "lecture")?;
+        s.delete_session(sess.id)?;
+        assert_eq!(s.setting(&format!("roles:{}", sess.id))?, None);
+        assert_eq!(s.setting(&format!("template:{}", sess.id))?, None);
         Ok(())
     }
 

@@ -2,7 +2,7 @@
   import { onDestroy, onMount, tick } from "svelte";
   import { ask, save } from "@tauri-apps/plugin-dialog";
   import { app } from "../lib/app.svelte";
-  import { api, clock, errText, speakerName, STATE_LABEL, type ExportFormat, type SessionDetail } from "../lib/api";
+  import { api, clock, errText, isClassmate, speakerName, STATE_LABEL, type ExportFormat, type SessionDetail } from "../lib/api";
 
   let { id, seekMs }: { id: string; seekMs?: number } = $props();
 
@@ -268,7 +268,7 @@
     <section class="panel transcript" role="tabpanel">
       {#if d.transcript}
         {#each d.transcript.segments as s (s.id)}
-          <div class="seg" id="seg-{s.id}" class:active={activeSeg === s.id}>
+          <div class="seg" id="seg-{s.id}" class:active={activeSeg === s.id} class:aside={isClassmate(d, s.speaker)} title={isClassmate(d, s.speaker) ? "A classmate near the microphone; left out of the lecture notes unless it's a question" : undefined}>
             <button class="ghost ts small muted" onclick={() => seek(s.start_ms)}>{clock(s.start_ms)}</button>
             <div>
               <strong class="spk">{speakerName(d, s.speaker)}</strong>
@@ -305,6 +305,7 @@
   .transcript { display: flex; flex-direction: column; gap: 10px; }
   .seg { display: grid; grid-template-columns: 64px 1fr; gap: 8px; padding: 4px; border-radius: 6px; }
   .seg.active { background: var(--chip); }
+  .seg.aside { opacity: 0.6; }
   .seg p { margin: 0; }
   .spk { font-size: 12px; }
   .w.mid { text-decoration: underline dotted var(--warn); }

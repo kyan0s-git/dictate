@@ -124,3 +124,33 @@ mod tests {
         assert!((seg.avg_confidence() - 0.8333).abs() < 1e-3);
     }
 }
+
+/// Who is who in a lecture recording (lecture template, single channel):
+/// the teacher, and the other speakers, taken to be classmates. Stored per
+/// session; used for default speaker names and to keep side talk out of
+/// lecture notes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SpeakerRoles {
+    pub teacher: u32,
+    #[serde(default)]
+    pub classmates: Vec<u32>,
+}
+
+impl SpeakerRoles {
+    /// Default display name for `label`: "Teacher", or "Classmate N"
+    /// numbered in label order.
+    pub fn default_name(&self, label: u32) -> Option<String> {
+        if label == self.teacher {
+            return Some("Teacher".into());
+        }
+        let mut c = self.classmates.clone();
+        c.sort_unstable();
+        c.iter()
+            .position(|&x| x == label)
+            .map(|i| format!("Classmate {}", i + 1))
+    }
+
+    pub fn is_classmate(&self, label: u32) -> bool {
+        self.classmates.contains(&label)
+    }
+}

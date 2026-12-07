@@ -27,6 +27,8 @@ pub struct SessionDetail {
     pub jobs: Vec<JobRow>,
     pub markers: Vec<(u64, String)>,
     pub template: Option<String>,
+    /// Lecture recordings: which speaker is the teacher, which are classmates.
+    pub roles: Option<dictate_core::SpeakerRoles>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -170,6 +172,7 @@ impl Service {
             jobs: store.jobs(id)?,
             markers: store.markers(id)?,
             template: store.setting(&format!("template:{id}"))?,
+            roles: store.speaker_roles(id)?,
         })
     }
 

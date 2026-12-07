@@ -412,6 +412,10 @@ fn eval_case(
             })
         })
         .collect();
+    v["hyp_turns"] = json!(hyp_turns
+        .iter()
+        .map(|t| [t.start_ms, t.end_ms, u64::from(t.speaker.0)])
+        .collect::<Vec<_>>());
     let found: BTreeSet<SpeakerId> = hyp_turns.iter().map(|t| t.speaker).collect();
     v["speakers_found"] = json!(found.len());
     v["speakers_ref"] = json!(1);

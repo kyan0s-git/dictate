@@ -89,6 +89,56 @@ pub fn i16_to_f32(buf: &[i16]) -> Vec<f32> {
     buf.iter().map(|&s| f32::from(s) / 32768.0).collect()
 }
 
+/// Level the loud parts of a recording are brought to by [`speech_gain`].
+pub const SPEECH_TARGET_DBFS: f32 = -20.0;
+/// Most a quiet recording is boosted by [`speech_gain`].
+pub const MAX_SPEECH_GAIN_DB: f32 = 30.0;
+
+/// Gain (linear) that brings a quiet recording's speech up to
+/// [`SPEECH_TARGET_DBFS`], or 1.0 when it is loud enough already.
+///
+/// The speech level is estimated as the 90th percentile of 30 ms frame
+/// levels across all `channels` (one gain for all of them, so their
+/// relative levels, which the bleed check and the teacher/classmate
+/// heuristics use, are kept). The gain is never below 1 and at most
+/// [`MAX_SPEECH_GAIN_DB`]; a digitally silent recording is left alone.
+pub fn speech_gain(channels: &[&[f32]]) -> f32 {
+    const FRAME: usize = 480;
+    let mut db: Vec<f32> = channels
+        .iter()
+        .flat_map(|c| c.as_chunks::<FRAME>().0)
+        .map(|f| level(f).rms_dbfs)
+        .collect();
+    if db.is_empty() {
+        return 1.0;
+    }
+    db.sort_by(f32::total_cmp);
+    let p90 = db[(db.len() - 1) * 9 / 10];
+    if p90 < -90.0 {
+        return 1.0;
+    }
+    let gain_db = (SPEECH_TARGET_DBFS - p90).clamp(0.0, MAX_SPEECH_GAIN_DB);
+    10f32.powf(gain_db / 20.0)
+}
+
+/// Multiply by `gain`, softly limiting peaks above 0.9 so nothing clips.
+pub fn apply_gain(buf: &mut [f32], gain: f32) {
+    if (gain - 1.0).abs() < 1e-6 {
+        return;
+    }
+    const KNEE: f32 = 0.9;
+    for s in buf.iter_mut() {
+        let x = *s * gain;
+        let a = x.abs();
+        *s = if a <= KNEE {
+            x
+        } else {
+            // tanh-shaped knee: continuous at KNEE, approaches 1.0.
+            x.signum() * (KNEE + (1.0 - KNEE) * ((a - KNEE) / (1.0 - KNEE)).tanh())
+        };
+    }
+}
+
 /// Average interleaved channels down to mono.
 pub fn downmix(interleaved: &[f32], channels: usize) -> Vec<f32> {
     if channels <= 1 {
@@ -140,6 +190,37 @@ mod tests {
         let l = level(&[1.0, -1.0]);
         assert!(l.clipped && l.rms_dbfs.abs() < 0.01);
         assert!(level(&[]).rms_dbfs < -100.0);
+    }
+
+    fn tone(amp: f32, n: usize) -> Vec<f32> {
+        (0..n)
+            .map(|i| amp * (i as f32 * 2.0 * std::f32::consts::PI * 220.0 / 16_000.0).sin())
+            .collect()
+    }
+
+    #[test]
+    fn quiet_speech_is_brought_up_and_loud_speech_left_alone() {
+        // -57 dBFS RMS tone → boosted by the full 30 dB.
+        let quiet = tone(0.002, 16_000);
+        let g = speech_gain(&[&quiet]);
+        assert!((20.0 * g.log10() - MAX_SPEECH_GAIN_DB).abs() < 0.1, "{g}");
+        // -35 dBFS → raised to the target.
+        let mid = tone(0.025, 16_000);
+        let mut m = mid.clone();
+        apply_gain(&mut m, speech_gain(&[&mid]));
+        assert!((level(&m).rms_dbfs - SPEECH_TARGET_DBFS).abs() < 0.5);
+        // Loud and silent recordings are not touched.
+        assert_eq!(speech_gain(&[&tone(0.3, 16_000)]), 1.0);
+        assert_eq!(speech_gain(&[&vec![0.0; 16_000]]), 1.0);
+        assert_eq!(speech_gain(&[]), 1.0);
+    }
+
+    #[test]
+    fn gain_never_clips() {
+        let mut x = vec![0.5f32, -0.8, 0.95];
+        apply_gain(&mut x, 10.0);
+        assert!(x.iter().all(|s| s.abs() <= 1.0));
+        assert!(x[0] > 0.9 && x[1] < -0.9);
     }
 
     #[test]

@@ -12,4 +12,4 @@ pub mod transcript;
 pub use error::{DictateError, ErrorCode, Result};
 pub use hardware::{HardwareProfile, Tier};
 pub use session::{SessionId, SessionSource, SessionState, Transition};
-pub use transcript::{Segment, SpeakerId, TranscriptDoc, TranscriptKind, Word};
+pub use transcript::{Segment, SpeakerId, SpeakerRoles, TranscriptDoc, TranscriptKind, Word};

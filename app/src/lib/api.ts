@@ -63,6 +63,8 @@ export interface SessionDetail {
   jobs: JobRow[];
   markers: [number, string][];
   template: string | null;
+  /** Lecture recordings: the teacher's speaker label and the classmates'. */
+  roles: { teacher: number; classmates: number[] } | null;
 }
 
 export interface SearchHit { session_id: string; session_title: string; seg_id: number; start_ms: number; snippet: string }
@@ -155,6 +157,11 @@ export const STATE_LABEL: Record<SessionState, string> = {
   needs_attention: "Needs attention",
   recovering: "Recovering",
 };
+
+/** A classmate's remark in a lecture (shown dimmed; side talk is kept out of the notes). */
+export function isClassmate(d: SessionDetail, label: number | null): boolean {
+  return label !== null && (d.roles?.classmates.includes(label) ?? false);
+}
 
 export function speakerName(d: SessionDetail, label: number | null): string {
   if (label === null) return "Speaker";
