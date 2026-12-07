@@ -511,9 +511,7 @@ fn run_stages(
             let n = Vocabulary::new(&vocab_terms).correct(&mut words, 0.6);
             tracing::info!(n, "vocabulary corrections");
         }
-        if std::env::var("DICTATE_EXP_NO_UNWEAVE").is_err() {
-            unweave_overlaps(&mut words);
-        }
+        unweave_overlaps(&mut words);
         let segments = build_segments(words, SegmentationOptions::default());
         let doc = TranscriptDoc {
             language: session.language.clone(),
