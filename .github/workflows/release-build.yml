@@ -146,6 +146,20 @@ jobs:
         working-directory: app
         run: npm ci
 
+      # llama.cpp's Metal code calls __isPlatformVersionAtLeast, which lives
+      # in clang's runtime library; rustc does not link it. The LLM host's
+      # build.rs adds it, but tags cut before that fix (v0.1.0) lack it, so
+      # pass it here too. Linking the archive twice is harmless.
+      - name: Link clang's runtime library (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          lib="$(clang --print-runtime-dir)/libclang_rt.osx.a"
+          test -f "$lib"
+          triple="$(echo '${{ matrix.target }}' | tr 'a-z-' 'A-Z_')"
+          echo "CARGO_TARGET_${triple}_RUSTFLAGS=-C link-arg=$lib" >> "$GITHUB_ENV"
+
       - name: Build sidecars (worker and LLM host, separate cargo builds)
         run: node scripts/build-sidecars.mjs --target ${{ matrix.target }}
 
