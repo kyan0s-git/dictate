@@ -14,15 +14,15 @@ running and releasing.
 |---|---|
 | Encrypted library (SQLCipher database, per-session data keys for audio and transcripts so deleting a session crypto-shreds it, master key in the OS keychain or an Argon2id passphrase-wrapped key file) | Implemented, tested |
 | Crash-safe audio spool, recovery on launch, retention sweeps | Implemented, tested |
-| Recording (mic + system audio on Windows/Linux via cpal) with live captions | Implemented; **not tested on real audio hardware yet** |
-| macOS system audio (Core Audio process tap via cpal 0.18, macOS 14.6+) | Implemented; compiled in CI, **not tested on a Mac** |
+| Recording (mic + system audio on Windows/Linux via cpal) with live captions | Implemented; the capture path is tested in CI through a real PulseAudio server (cpal → ALSA → PulseAudio monitor source). **Not yet tested with a physical microphone or sound card** |
+| macOS system audio (Core Audio process tap via cpal 0.18, macOS 14.6+; the app needs macOS 14.2+) | Implemented; compiled and unit-tested on CI's macOS runner, **not tested on a Mac with real audio** |
 | Import of audio files (symphonia) | Implemented, tested end to end in the app |
-| Final pass: VAD, Parakeet / Moonshine ASR, pyannote segmentation + WeSpeaker diarization, alignment | Implemented (sherpa-onnx), tested end to end with real models |
+| Final pass: VAD, Parakeet / Moonshine ASR, pyannote segmentation, 3D-Speaker CAM++ embeddings with second-stage re-clustering, alignment | Implemented (sherpa-onnx), tested end to end with real models on LibriSpeech-built meetings and AMI ([`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)) |
 | Live online diarization | Not implemented (speakers appear after the final pass) |
-| Notes: templates, local LLM (Qwen3 GGUF via llama.cpp in a sidecar process), citations back to the transcript | Implemented; the summary sentence is **not** grounding-checked yet |
+| Notes: templates, local LLM (Qwen3 GGUF via llama.cpp in a sidecar process; Metal on Apple Silicon), citations back to the transcript | Implemented; every item and every summary sentence must be supported by the cited transcript, unsupported ones are dropped and the count shown |
 | Search (FTS5), tags, speaker rename, export (Markdown, TXT, SRT, VTT, JSON) with redaction of emails, phone, SSN and card numbers | Implemented; redaction does not detect names |
 | Model manager: catalog, resumable downloads, SHA-256 verification | Implemented, tested with real downloads |
-| Hardware tiers | Implemented; thresholds **not calibrated** (see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)) |
+| Hardware tiers | Calibrated against measured end-to-end speed on one reference machine, then corrected by each machine's own measured speed after real jobs ([`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)) |
 | Cloud LLM option | Not implemented (by design for v1) |
 | Auto-update | Wired; needs the signing key configured ([`docs/RELEASING.md`](docs/RELEASING.md)) |
 
