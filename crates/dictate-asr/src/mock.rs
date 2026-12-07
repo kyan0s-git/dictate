@@ -7,6 +7,11 @@ pub struct ScriptedEngine {
     pub words_per_s: f32,
     pub vocabulary: Vec<String>,
     pub fail_when_longer_than_s: Option<f32>,
+    /// Return no words for audio longer than this (as a recogniser can for
+    /// a long stretch of overlapping voices).
+    pub silent_when_longer_than_s: Option<f32>,
+    /// Reported by `prefers_single_speaker_chunks`.
+    pub single_speaker: bool,
     pub calls: usize,
     counter: usize,
 }
@@ -21,6 +26,8 @@ impl ScriptedEngine {
             words_per_s,
             vocabulary,
             fail_when_longer_than_s: None,
+            silent_when_longer_than_s: None,
+            single_speaker: false,
             calls: 0,
             counter: 0,
         }
@@ -36,6 +43,10 @@ impl AsrEngine for ScriptedEngine {
         4.0
     }
 
+    fn prefers_single_speaker_chunks(&self) -> bool {
+        self.single_speaker
+    }
+
     fn transcribe(
         &mut self,
         pcm: &[f32],
@@ -46,6 +57,9 @@ impl AsrEngine for ScriptedEngine {
         let dur = pcm.len() as f32 / 16_000.0;
         if self.fail_when_longer_than_s.is_some_and(|m| dur > m) {
             return Err(DictateError::Inference("simulated out-of-memory".into()));
+        }
+        if self.silent_when_longer_than_s.is_some_and(|m| dur > m) {
+            return Ok(Vec::new());
         }
         let n = (dur * self.words_per_s).floor() as usize;
         let step = if n > 0 {

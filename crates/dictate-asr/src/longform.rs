@@ -153,18 +153,11 @@ fn squeeze_into_speech(words: &mut [Word], chunk: SpeechSpan, speech: &[SpeechSp
 /// return almost nothing for a chunk where several voices overlap or
 /// talkers babble in the background. Such a chunk is decoded again in
 /// shorter pieces, which keeps most of its speech.
-pub const SPARSE_WORDS_PER_S: f32 = 1.0;
+pub const SPARSE_WORDS_PER_S: f32 = 1.5;
 /// Only chunks with at least this much VAD speech are checked.
 pub const SPARSE_MIN_SPEECH_MS: u64 = 3_000;
 /// Target length of the pieces of a sparse chunk.
-pub const SPARSE_PIECE_MS: u64 = 4_000;
-
-fn exp_f32(name: &str, default: f32) -> f32 {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
-}
+pub const SPARSE_PIECE_MS: u64 = 3_000;
 
 /// VAD speech inside `span`, in ms.
 fn speech_ms_in(span: SpeechSpan, speech: &[SpeechSpan]) -> u64 {
@@ -275,8 +268,7 @@ pub fn transcribe_long(
 ) -> Result<LongformResult> {
     let (chunks, speech) = plan(engine, vad, pcm, opts.pad_ms, &opts.barriers)?;
     let spread = !engine.has_word_timestamps();
-    let refine =
-        engine.prefers_single_speaker_chunks() && std::env::var("DICTATE_EXP_NO_SPARSE").is_err();
+    let refine = engine.prefers_single_speaker_chunks();
     let total = chunks.len();
     let mut words = prior_words;
     let mut gaps = Vec::new();
@@ -286,12 +278,9 @@ pub fn transcribe_long(
         let (mut w, mut g) = decode_with_retry(engine, pcm, *span, decode, 0);
         if refine {
             let speech_ms = speech_ms_in(*span, &speech);
-            let sparse = (w.len() as f32)
-                < exp_f32("DICTATE_EXP_SPARSE_WPS", SPARSE_WORDS_PER_S) * speech_ms as f32 / 1000.0;
+            let sparse = (w.len() as f32) < SPARSE_WORDS_PER_S * speech_ms as f32 / 1000.0;
             if speech_ms >= SPARSE_MIN_SPEECH_MS && sparse {
-                let piece = (exp_f32("DICTATE_EXP_PIECE_MS", SPARSE_PIECE_MS as f32) as usize
-                    * RATE)
-                    / 1000;
+                let piece = (SPARSE_PIECE_MS as usize * RATE) / 1000;
                 let pieces = split_quiet(pcm, *span, piece);
                 if pieces.len() > 1 {
                     let (mut w2, mut g2) = (Vec::new(), Vec::new());
@@ -497,6 +486,36 @@ mod tests {
             |_, _, _| Ok(()),
         );
         assert!(res.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn sparse_chunks_are_decoded_again_in_pieces() -> Result<()> {
+        // Eight seconds of continuous speech: two 4 s chunks for which the
+        // engine returns nothing, as it can when voices overlap.
+        let pcm: Vec<f32> = (0..8 * RATE)
+            .map(|i| (i as f32 * 0.07).sin() * 0.3)
+            .collect();
+        let run = |single_speaker: bool| -> Result<(usize, usize)> {
+            let mut eng = ScriptedEngine::words_per_second(2.0);
+            eng.silent_when_longer_than_s = Some(3.5);
+            eng.single_speaker = single_speaker;
+            let r = transcribe_long(
+                &mut eng,
+                &mut EnergyVad::default(),
+                &pcm,
+                &DecodeOptions::default(),
+                &LongformOptions::default(),
+                vec![],
+                |_, _, _| Ok(()),
+            )?;
+            Ok((r.words.len(), eng.calls))
+        };
+        let (plain, plain_calls) = run(false)?;
+        assert_eq!(plain, 0, "engines that do not ask for it are not retried");
+        let (refined, calls) = run(true)?;
+        assert!(refined >= 8, "pieces recover the words, got {refined}");
+        assert!(calls > plain_calls);
         Ok(())
     }
 }
