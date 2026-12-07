@@ -17,6 +17,8 @@ class AppModel {
   sessions = $state<SessionRow[]>([]);
   progress = $state<Record<string, Progress>>({});
   recorder = $state<RecorderStatus | null>(null);
+  /** What the recording in progress captures, in level-meter order. */
+  recSources = $state<("mic" | "system")[]>([]);
   captions = $state<Caption[]>([]);
   partial = $state<Caption | null>(null);
   toast = $state<{ text: string; kind: "info" | "error" } | null>(null);

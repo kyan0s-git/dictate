@@ -1,10 +1,12 @@
 <script lang="ts">
   import { app } from "../lib/app.svelte";
-  import { api, clock, errText, type Workspace } from "../lib/api";
+  import { api, clock, errText, plural, type Workspace } from "../lib/api";
+  import { theme, type ThemePref } from "../lib/theme.svelte";
+  import Icon, { type IconName } from "./Icon.svelte";
 
   let adding = $state(false);
   let name = $state("");
-  let kind = $state<Workspace["kind"]>("project");
+  let kind = $state<Workspace["kind"]>("course");
 
   async function pick(id: string) {
     app.workspaceId = id;
@@ -35,68 +37,99 @@
   }
 
   const processing = $derived(Object.keys(app.progress).length);
+  const THEMES: [ThemePref, IconName, string][] = [
+    ["light", "sun", "Light"],
+    ["dark", "moon", "Dark"],
+    ["system", "monitor", "Match system"],
+  ];
 </script>
 
 <nav aria-label="Main">
   <div class="brand">Dictate</div>
+
   {#if app.recorder}
-    <div class="recrow">
-      <button class="rec live" onclick={() => (app.view = { name: "record" })}>
-        {app.recorder.paused ? "❚❚ Paused" : "● Recording"} {clock(app.recorder.elapsed_ms)}
+    <div class="recrow" class:paused={app.recorder.paused}>
+      <button class="ghost live" onclick={() => (app.view = { name: "record" })} title="Show the recording">
+        <span class="status {app.recorder.paused ? 'warn' : 'rec'}">{app.recorder.paused ? "Paused" : "Recording"}</span>
+        <span class="time">{clock(app.recorder.elapsed_ms)}</span>
       </button>
       <button
-        class="ghost"
+        class="ghost icon-only"
         onclick={togglePause}
         aria-label={app.recorder.paused ? "Resume recording" : "Pause recording"}
         title={app.recorder.paused ? "Resume recording" : "Pause recording"}
-      >{app.recorder.paused ? "▶" : "❚❚"}</button>
+      ><Icon name={app.recorder.paused ? "play" : "pause"} /></button>
     </div>
   {:else}
-    <button class="rec" onclick={() => (app.view = { name: "record" })}>● New recording</button>
+    <button class="rec newrec" onclick={() => (app.view = { name: "record" })}><Icon name="mic" />New recording</button>
   {/if}
 
-  <h3 class="muted small section">Workspaces</h3>
-  <ul>
-    {#each app.workspaces as w (w.id)}
-      <li>
-        <button class="ghost item" class:active={w.id === app.workspaceId && app.view.name === "library"} onclick={() => pick(w.id)}>
-          {w.name} <span class="muted small">{w.kind}</span>
-        </button>
-      </li>
-    {/each}
-  </ul>
-  {#if adding}
-    <form class="stack add" onsubmit={add}>
-      <input placeholder="Name, e.g. Biology 101" bind:value={name} aria-label="Workspace name" />
-      <select bind:value={kind} aria-label="Workspace type">
-        <option value="course">Course</option>
-        <option value="project">Project</option>
-        <option value="personal">Personal</option>
-      </select>
-      <div class="row"><button class="primary" type="submit">Add</button><button type="button" class="ghost" onclick={() => (adding = false)}>Cancel</button></div>
-    </form>
-  {:else}
-    <button class="ghost small" onclick={() => (adding = true)}>+ Add workspace</button>
-  {/if}
+  <div class="group">
+    <h2 class="label">Workspaces</h2>
+    <ul>
+      {#each app.workspaces as w (w.id)}
+        <li>
+          <button class="ghost item" class:active={w.id === app.workspaceId && app.view.name !== "settings"} onclick={() => pick(w.id)}>
+            <span class="name">{w.name}</span>
+            <span class="kind">{w.kind}</span>
+          </button>
+        </li>
+      {/each}
+    </ul>
+    {#if adding}
+      <form class="add" onsubmit={add}>
+        <input placeholder="Name, e.g. Biology 101" bind:value={name} aria-label="Workspace name" />
+        <select bind:value={kind} aria-label="Workspace type">
+          <option value="course">Course</option>
+          <option value="project">Project</option>
+          <option value="personal">Personal</option>
+        </select>
+        <div class="row"><button class="primary sm" type="submit">Add</button><button type="button" class="ghost sm" onclick={() => (adding = false)}>Cancel</button></div>
+      </form>
+    {:else}
+      <button class="ghost item muted-item" onclick={() => (adding = true)}><Icon name="plus" />Add workspace</button>
+    {/if}
+  </div>
 
   <span class="spacer"></span>
-  {#if processing > 0}<p class="muted small">Processing {processing} recording(s)…</p>{/if}
-  <button class="ghost item" class:active={app.view.name === "settings"} onclick={() => (app.view = { name: "settings" })}>Settings</button>
-  <p class="muted small">v{app.status?.version} · {app.status?.demo_mode ? "demo mode" : `tier ${app.status?.tier ?? "?"}`}</p>
+
+  {#if processing > 0}<p class="processing small">Processing {plural(processing, "recording")}</p>{/if}
+  <button class="ghost item" class:active={app.view.name === "settings"} onclick={() => (app.view = { name: "settings" })}><Icon name="settings" />Settings</button>
+
+  <div class="foot">
+    <span class="small muted">v{app.status?.version} · {app.status?.demo_mode ? "demo mode" : `tier ${app.status?.tier ?? "?"}`}</span>
+    <div class="theme" role="radiogroup" aria-label="Appearance">
+      {#each THEMES as [p, icon, label] (p)}
+        <button role="radio" aria-checked={theme.pref === p} class="ghost" class:on={theme.pref === p} title={label} aria-label={label} onclick={() => theme.set(p)}><Icon name={icon} size={14} /></button>
+      {/each}
+    </div>
+  </div>
 </nav>
 
 <style>
-  nav { display: flex; flex-direction: column; gap: 6px; padding: 16px 12px; border-right: 1px solid var(--line); background: var(--panel); overflow: auto; }
-  .brand { font-weight: 700; font-size: 1.1rem; padding: 0 6px 8px; }
-  .section { margin: 12px 6px 0; text-transform: uppercase; letter-spacing: 0.04em; }
-  ul { list-style: none; margin: 0; padding: 0; }
-  .item { width: 100%; text-align: left; display: flex; justify-content: space-between; }
-  .item.active { background: var(--chip); }
-  .live { animation: pulse 2s infinite; }
-  .add { padding: 6px; }
-  .spacer { flex: 1; }
-  @keyframes pulse { 50% { opacity: 0.75; } }
-  @media (prefers-reduced-motion: reduce) { .live { animation: none; } }
-  .recrow { display: flex; gap: 4px; align-items: stretch; }
-  .recrow .live { flex: 1; }
+  nav { display: flex; flex-direction: column; gap: 4px; padding: 20px 12px 12px; background: var(--sidebar); border-right: 1px solid var(--line); overflow: auto; }
+  .brand { font: 500 22px/28px var(--font-display); padding: 0 8px; margin-bottom: 16px; }
+  .newrec { width: 100%; height: 36px; }
+  .recrow { display: flex; gap: 4px; height: 36px; border-radius: var(--r-md); background: var(--rec-soft); }
+  .recrow .live { flex: 1; height: 36px; justify-content: space-between; padding: 0 8px 0 12px; }
+  .recrow .icon-only { height: 36px; width: 36px; }
+  .recrow .status { color: var(--text); font-size: 13px; }
+  .recrow.paused { background: var(--raised); }
+  .time { font-size: 13px; color: var(--text-2); }
+
+  .group { margin-top: 24px; }
+  .label { font: 500 12px/16px var(--font-ui); color: var(--muted); padding: 0 8px; margin-bottom: 8px; }
+  ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+  .item { width: 100%; height: 32px; padding: 0 8px; justify-content: start; gap: 8px; font-weight: 400; color: var(--text-2); }
+  .item .name { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+  .item .kind { font-size: 12px; color: var(--muted); }
+  .item.active { background: var(--surface); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); }
+  .muted-item { color: var(--muted); margin-top: 2px; }
+  .add { display: flex; flex-direction: column; gap: 8px; padding: 8px; }
+
+  .processing { padding: 0 8px 4px; color: var(--muted); }
+  .foot { display: flex; align-items: center; justify-content: space-between; padding: 8px 4px 0 8px; margin-top: 4px; border-top: 1px solid var(--line); }
+  .theme { display: flex; gap: 2px; }
+  .theme button { width: 28px; height: 28px; padding: 0; color: var(--muted); }
+  .theme button.on { background: var(--surface); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); }
 </style>

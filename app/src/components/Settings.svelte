@@ -3,7 +3,8 @@
   import { check, type Update } from "@tauri-apps/plugin-updater";
   import { relaunch } from "@tauri-apps/plugin-process";
   import { app } from "../lib/app.svelte";
-  import { api, bytes, errText, on, type AuditRecord, type CatalogEntry, type Policy, type Tier } from "../lib/api";
+  import { theme } from "../lib/theme.svelte";
+  import { api, bytes, languageName, roleName, errText, on, type AuditRecord, type CatalogEntry, type Policy, type Tier } from "../lib/api";
 
   let { tab = "models" }: { tab?: string } = $props();
   let current = $state("models");
@@ -104,7 +105,7 @@
     try {
       await api.setWorkspacePolicy(app.workspaceId, $state.snapshot(policy));
       await app.refresh();
-      app.notify("Policy saved.");
+      app.notify("Policy saved");
     } catch (e) {
       app.notify(errText(e), "error");
     }
@@ -161,7 +162,7 @@
   }
 </script>
 
-<h1>Settings</h1>
+<h1 class="page-title">Settings</h1>
 <div class="layout">
   <div class="tabs" role="tablist" aria-orientation="vertical">
     {#each TABS as [k, label] (k)}
@@ -171,25 +172,27 @@
 
   <section class="panel stack" role="tabpanel">
     {#if current === "models"}
-      <h2>Models</h2>
-      <p class="muted small">Models run on this computer. Recommended models for tier {app.status?.tier} are marked. Every download is verified against a pinned SHA-256 hash.</p>
+      <div class="sec-head">
+        <h2>Models</h2>
+        <p class="secondary">Models run on this computer. The ones recommended for tier {app.status?.tier} are marked. Every download is checked against a pinned SHA-256 hash.</p>
+      </div>
       <table>
-        <thead><tr><th>Model</th><th>Role</th><th>License</th><th>Size</th><th></th></tr></thead>
+        <thead><tr><th>Model</th><th>Role</th><th>Licence</th><th class="num">Size</th><th></th></tr></thead>
         <tbody>
           {#each catalog as m (m.id)}
             <tr>
-              <td>{m.id} {#if m.recommended}<span class="chip ok">recommended</span>{/if}<div class="small muted">{m.languages.length > 3 ? `${m.languages.length} languages` : m.languages.join(", ") || "any language"}</div></td>
-              <td>{m.role.replace("_", " ")}{#if m.role === "voice_extractor"}<div class="small muted">Optional, experimental: transcribes each voice where people talk at once. Recovers 1–3 % more of the words in our tests but does not lower the error rate yet, and can double transcription time on meetings with a lot of crosstalk.</div>{/if}</td>
-              <td>{m.license}{#if m.attribution}<div class="small muted">attribution in About</div>{/if}</td>
-              <td>{bytes(m.size)}</td>
+              <td><span class="model">{m.id}</span><div class="small muted">{m.languages.length > 3 ? `${m.languages.length} languages` : m.languages.map(languageName).join(", ") || "Any language"}{#if m.recommended}<span class="rec-mark">&nbsp;·&nbsp;Recommended</span>{/if}</div></td>
+              <td>{roleName(m.role)}{#if m.role === "voice_extractor"}<div class="small muted">Optional, experimental: transcribes each voice where people talk at once. Recovers 1–3 % more of the words in our tests but does not lower the error rate yet, and can double transcription time on meetings with a lot of crosstalk.</div>{/if}</td>
+              <td class="lic">{m.license}{#if m.attribution}<div class="small muted">attribution in About</div>{/if}</td>
+              <td class="num">{bytes(m.size)}</td>
               <td>
                 {#if m.installed}
-                  <button class="ghost danger" onclick={() => remove(m.id)}>Remove</button>
+                  <button class="ghost danger sm" onclick={() => remove(m.id)}>Remove</button>
                 {:else if m.installing}
                   <div class="bar" style="width: 120px"><div style="width: {Math.round((dl[m.id] ?? 0) * 100)}%"></div></div>
                   <button class="ghost small" onclick={() => api.cancelInstall(m.id)}>Cancel</button>
                 {:else}
-                  <button onclick={() => install(m.id)}>Install</button>
+                  <button class="sm" onclick={() => install(m.id)}>Install</button>
                 {/if}
               </td>
             </tr>
@@ -199,6 +202,14 @@
       <p class="muted small">Each model keeps its own licence; see About &amp; licences for the credits they require.</p>
     {:else if current === "general"}
       <h2>General</h2>
+      <fieldset class="appearance">
+        <legend>Appearance</legend>
+        <div class="seg" role="radiogroup" aria-label="Appearance">
+          {#each [["light", "Light"], ["dark", "Dark"], ["system", "Match system"]] as [v, label] (v)}
+            <button role="radio" aria-checked={theme.pref === v} class:on={theme.pref === v} onclick={() => theme.set(v as "light" | "dark" | "system")}>{label}</button>
+          {/each}
+        </div>
+      </fieldset>
       <label>Performance tier
         <select bind:value={tier} onchange={saveTier}>
           <option value="">Automatic ({app.status?.tier})</option>
@@ -222,12 +233,12 @@
       <label class="inline"><input type="checkbox" bind:checked={liveCaptions} onchange={() => set("live_captions", String(liveCaptions))} /> Live captions while recording</label>
       <label class="inline"><input type="checkbox" bind:checked={demo} onchange={() => set("demo_mode", String(demo))} /> Demo mode (placeholder recognizer when no models are installed)</label>
     {:else if current === "privacy"}
-      <h2>Privacy & retention — {app.workspace?.name}</h2>
+      <div class="sec-head"><h2>Privacy and retention</h2><p class="secondary">For {app.workspace?.name}</p></div>
       {#if policy}
-        <label>Delete audio after (days; empty = keep)
+        <label><span>Delete audio after <span class="field-note">Days. Leave empty to keep it</span></span>
           <input type="number" min="1" value={policy.audio_retention_days ?? ""} oninput={(e) => policy && (policy.audio_retention_days = numOrNull((e.target as HTMLInputElement).value))} />
         </label>
-        <label>Delete whole recordings after (days; empty = keep)
+        <label><span>Delete whole recordings after <span class="field-note">Days. Leave empty to keep them</span></span>
           <input type="number" min="1" value={policy.session_retention_days ?? ""} oninput={(e) => policy && (policy.session_retention_days = numOrNull((e.target as HTMLInputElement).value))} />
         </label>
         <label>Redact emails, phone numbers and ID numbers
@@ -237,12 +248,11 @@
             <option value="everywhere">Everywhere</option>
           </select>
         </label>
-        <p class="muted small">Cloud processing is not available in this version; everything stays on this computer.</p>
+        <p class="field-note">Cloud processing is not available in this version. Everything stays on this computer.</p>
         <div><button class="primary" onclick={savePolicy}>Save policy</button></div>
       {/if}
     {:else if current === "vocab"}
-      <h2>Vocabulary — {app.workspace?.name}</h2>
-      <p class="muted small">Names, jargon and acronyms, one per line. Used to correct low-confidence words in this workspace.</p>
+      <div class="sec-head"><h2>Vocabulary</h2><p class="secondary">Names, jargon and acronyms used in {app.workspace?.name}, one per line. Used to correct words the recognizer was unsure of.</p></div>
       <textarea rows="12" bind:value={vocab}></textarea>
       <div><button class="primary" onclick={() => set(`vocab:${app.workspaceId}`, vocab)}>Save</button></div>
     {:else if current === "storage"}
@@ -259,7 +269,7 @@
       <p class="muted small">Backups are encrypted with the same key as your library.</p>
     {:else if current === "updates"}
       <h2>Updates</h2>
-      <p>Version {app.status?.version}. Updates are signed; an update that fails verification is never installed.</p>
+      <p class="secondary">You have version {app.status?.version}. Updates are signed, and one that fails verification is never installed.</p>
       <div class="row">
         <button onclick={checkUpdates} disabled={updating}>Check for updates</button>
         {#if update}<button class="primary" onclick={installUpdate} disabled={updating}>Install and restart</button>{/if}
@@ -271,7 +281,7 @@
       {#if !audit}
         <button onclick={async () => (audit = await api.auditLog())}>Load</button>
       {:else}
-        <p class:bad={!audit.chain_ok}>{audit.chain_ok ? "Integrity check passed: the log has not been altered." : `Integrity check FAILED at entry ${audit.first_bad}.`}</p>
+        <p class:bad={!audit.chain_ok}>{audit.chain_ok ? "Integrity check passed: the log has not been altered." : `Integrity check failed at entry ${audit.first_bad}. The log was altered after that point.`}</p>
         <table>
           <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Object</th></tr></thead>
           <tbody>
@@ -287,7 +297,7 @@
       <h3>Models</h3>
       <ul class="credits">
         {#each catalog as m (m.id)}
-          <li><strong>{m.id}</strong> — {m.license}{#if m.attribution}<p class="small">{m.attribution}</p>{/if}</li>
+          <li><strong>{m.id}</strong> · {m.license}{#if m.attribution}<p class="small">{m.attribution}</p>{/if}</li>
         {/each}
       </ul>
       <h3>Runtime libraries</h3>
@@ -296,6 +306,7 @@
         <li>llama.cpp (MIT)</li>
         <li>SQLCipher (BSD-style) with OpenSSL (Apache-2.0)</li>
         <li>Tauri (Apache-2.0 / MIT) and Svelte (MIT)</li>
+        <li>Fraunces, Instrument Sans and Source Serif 4 typefaces (SIL Open Font License 1.1)</li>
       </ul>
       <p class="muted small">Every release includes CycloneDX SBOMs listing all Rust and npm dependencies with their licences.</p>
     {/if}
@@ -303,13 +314,27 @@
 </div>
 
 <style>
-  .layout { display: grid; grid-template-columns: 200px 1fr; gap: 16px; align-items: start; }
-  .tabs { display: flex; flex-direction: column; gap: 2px; }
-  .tabs button { text-align: left; }
-  .tabs .sel { background: var(--chip); font-weight: 600; }
+  .page-title { margin-bottom: 24px; }
+  .layout { display: grid; grid-template-columns: 200px 1fr; gap: 32px; align-items: start; }
+  .tabs { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 0; }
+  .tabs button { justify-content: start; height: 32px; padding: 0 12px; font-weight: 400; color: var(--text-2); }
+  .tabs .sel { background: var(--surface); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); }
+  section.panel { gap: 20px; padding: 32px; min-width: 0; }
+  section.panel > :global(label), section.panel > :global(fieldset) { max-width: 480px; }
+  .sec-head { display: flex; flex-direction: column; gap: 4px; }
+  .model { font-weight: 500; }
+  .rec-mark { color: var(--ok); }
+  .lic { white-space: nowrap; }
+  .num { text-align: right; white-space: nowrap; }
+  td:last-child { text-align: right; white-space: nowrap; }
+  fieldset { border: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+  legend { font-weight: 500; padding: 0; margin-bottom: 8px; }
+  .seg { display: inline-flex; padding: 2px; gap: 2px; border-radius: var(--r-md); background: var(--raised); width: max-content; }
+  .seg button { height: 28px; border: none; box-shadow: none; background: transparent; font-weight: 400; color: var(--text-2); border-radius: var(--r-sm); }
+  .seg button.on { background: var(--surface); color: var(--text); box-shadow: var(--shadow), inset 0 0 0 1px var(--line); }
   textarea { width: 100%; font-family: ui-monospace, monospace; }
-  .notes { white-space: pre-wrap; background: var(--chip); padding: 8px; border-radius: 8px; }
-  .bad { color: var(--danger); font-weight: 600; }
-  .credits { padding-left: 18px; }
-  .credits p { margin: 2px 0 8px; }
+  .notes { white-space: pre-wrap; background: var(--raised); padding: 12px 16px; border-radius: var(--r-md); }
+  .bad { color: var(--danger); font-weight: 500; }
+  .credits { padding-left: 20px; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+  .credits p { margin: 4px 0 0; color: var(--text-2); }
 </style>

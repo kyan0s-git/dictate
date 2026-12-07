@@ -17,10 +17,17 @@ All notable changes to Dictate. Generated from conventional commits by scripts/b
   - Side talk vs contributions: a classmate's short remark is dimmed and left out of the notes. A question, an answer to the teacher's question, or anything 10 s or longer (a presentation, a long answer) is kept as content.
   - **Teacher selector.** If the wrong person is picked as the teacher (for example in group work, where a student near the laptop talks most), choose the right one on the session page; names, dimming and notes follow.
 - **Pause and resume.** The recorder has explicit Pause and Resume buttons next to Start and Stop, plus one in the sidebar while recording. The paused state is shown at once, and the meters and clock dim.
+- **Redesigned interface.**
+  - Fraunces for titles and headings, Instrument Sans for the interface, and Source Serif 4 for transcripts, notes and live captions. The fonts ship with the app, so nothing is downloaded.
+  - Light and dark modes, plus a setting to follow the system. Switch from the sidebar or Settings → General.
+  - Line icons instead of text symbols, spacing on a 4 px grid, aligned speaker, teacher, bookmark and tag rows, and keyboard hints on the recording controls.
+  - Plain wording: processing steps and model roles are named ("finding speakers", "Transcription") instead of internal ids, plurals are correct, and the language is shown by name.
 - The eval has classroom cases (far teacher, near classmates, weak variants) with teacher and role metrics.
 
 ### Fixes
 
+- The level meters are labelled with the sources actually being recorded; a recording of computer audio only was labelled "Mic".
+- The sidebar no longer pulses while recording, and shows Paused in amber instead of red.
 - Pausing now ends the live caption in progress instead of leaving it hanging until speech resumes.
 - Removed unused dependencies.
 - Deleting a session also deletes its per-session settings (note template choice, speaker roles).

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, bytes, errText, on, type CatalogEntry } from "../lib/api";
+  import { api, bytes, roleName, errText, on, type CatalogEntry } from "../lib/api";
   import { app } from "../lib/app.svelte";
 
   let { ondone: finish }: { ondone: () => void } = $props();
@@ -50,24 +50,24 @@
 
 <main class="wrap">
   <div class="panel stack">
-    <h1>Welcome to Dictate</h1>
-    <p>
-      Dictate records or imports audio, transcribes it and writes notes <strong>on this computer</strong>.
-      Nothing is uploaded. To do that it needs speech and language models, downloaded once.
+    <h1>Set up Dictate on this computer</h1>
+    <p class="lede">
+      Dictate records or imports audio, transcribes it and writes notes on this computer.
+      Nothing is uploaded. For that it needs speech and language models, downloaded once.
     </p>
-    <p class="muted small">
+    <p class="small muted">
       This computer was rated tier {app.status?.tier ?? "?"} from a quick benchmark. You can change this in Settings.
     </p>
     <table>
-      <thead><tr><th>Model</th><th>Purpose</th><th>License</th><th>Size</th></tr></thead>
+      <thead><tr><th>Model</th><th>Purpose</th><th>Licence</th><th class="num">Size</th></tr></thead>
       <tbody>
         {#each recommended as m (m.id)}
           <tr>
             <td>{m.id}</td>
-            <td>{m.role.replace("_", " ")}</td>
+            <td>{roleName(m.role)}</td>
             <td>{m.license}</td>
-            <td>
-              {#if m.installed}<span class="chip ok">installed</span>{:else}{bytes(m.size)}{/if}
+            <td class="num">
+              {#if m.installed}<span class="tag ok">Installed</span>{:else}{bytes(m.size)}{/if}
               {#if progress[m.id] !== undefined && !m.installed}
                 <div class="bar" aria-label="Download progress"><div style="width: {Math.round((progress[m.id] ?? 0) * 100)}%"></div></div>
               {/if}
@@ -79,17 +79,21 @@
     {#if error}<p role="alert" style="color: var(--danger)">{error}</p>{/if}
     <div class="row">
       <button class="primary" onclick={install} disabled={installing}>
-        {installing ? "Downloading… (you can keep this open)" : `Download ${bytes(total)}`}
+        {installing ? "Downloading" : `Download ${bytes(total)}`}
       </button>
-      <button onclick={demo} disabled={installing}>Skip for now (demo mode)</button>
+      <button onclick={demo} disabled={installing}>Try demo mode</button>
       <span class="spacer"></span>
       <button class="ghost" onclick={ondone} disabled={installing}>Later</button>
     </div>
-    <p class="muted small">Downloads resume if interrupted, and every file is checked against a pinned SHA-256 hash before use.</p>
+    <p class="small muted">{#if installing}You can keep using this window while it downloads. {/if}Downloads resume if interrupted, and every file is checked against a pinned SHA-256 hash before use.</p>
   </div>
 </main>
 
 <style>
-  .wrap { display: grid; place-items: center; min-height: 100%; padding: 24px; }
-  .panel { max-width: 760px; }
+  .wrap { display: grid; place-items: center; min-height: 100%; padding: 40px 24px; }
+  .panel { max-width: 760px; padding: 40px; }
+  h1 { font-size: 32px; line-height: 40px; }
+  .lede { font: 18px/28px var(--font-text); color: var(--text-2); }
+  .num { text-align: right; }
+  .row { margin-top: 8px; }
 </style>

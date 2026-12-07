@@ -1,7 +1,8 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
   import { app } from "../lib/app.svelte";
-  import { api, clock, errText, STATE_LABEL, type SearchHit, type SessionRow } from "../lib/api";
+  import { api, clock, stageName, errText, plural, STATE_LABEL, type SearchHit, type SessionRow } from "../lib/api";
+  import Icon from "./Icon.svelte";
 
   let query = $state("");
   let hits = $state<SearchHit[]>([]);
@@ -34,11 +35,11 @@
     });
     const paths = Array.isArray(picked) ? picked : picked ? [picked] : [];
     if (!paths.length || !app.workspaceId) return;
-    app.notify(`Importing ${paths.length} file(s)…`);
+    app.notify(`Importing ${plural(paths.length, "file")}…`);
     try {
       const ids = await api.importFiles(app.workspaceId, paths);
       await app.refresh();
-      app.notify(`Imported ${ids.length} of ${paths.length}. Transcription has started.`);
+      app.notify(`Imported ${ids.length} of ${plural(paths.length, "file")}. Transcription has started.`);
     } catch (e) {
       app.notify(errText(e), "error");
     }
@@ -52,6 +53,13 @@
     return new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   }
 
+  function stateText(s: SessionRow) {
+    const p = app.progress[s.id];
+    if (!p) return STATE_LABEL[s.state];
+    const pct = p.total > 1 ? ` ${Math.round((p.done / p.total) * 100)}%` : "";
+    return `${STATE_LABEL[s.state]} · ${stageName(p.stage)}${pct}`;
+  }
+
   function highlight(snippet: string): string {
     // FTS5 marks matches with \u0002 … \u0003; escape everything else.
     const esc = snippet.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -59,36 +67,44 @@
   }
 </script>
 
-<header class="row">
-  <h1>{app.workspace?.name ?? "Library"}</h1>
-  <span class="spacer"></span>
-  <button onclick={importFiles}>Import audio or video…</button>
+<header class="head">
+  <div>
+    <h1>{app.workspace?.name ?? "Library"}</h1>
+    <p class="secondary">{plural(app.sessions.length, "recording")}</p>
+  </div>
+  <button onclick={importFiles}><Icon name="import" />Import audio or video</button>
 </header>
 
 <div class="search">
-  <input type="search" placeholder="Search all transcripts (3+ characters)" bind:value={query} aria-label="Search transcripts" />
+  <Icon name="search" />
+  <input type="search" placeholder="Search transcripts" bind:value={query} aria-label="Search transcripts" />
 </div>
 
 {#if query.trim().length >= 3}
   <section aria-live="polite">
-    <h2 class="muted small">{searching ? "Searching…" : `${hits.length} result(s)`}</h2>
-    <ul class="list">
-      {#each hits as h (h.session_id + ":" + h.seg_id)}
-        <li>
-          <button class="ghost hit" onclick={() => (app.view = { name: "session", id: h.session_id, seekMs: h.start_ms })}>
-            <strong>{h.session_title}</strong> <span class="muted small">{clock(h.start_ms)}</span>
-            <!-- eslint-disable-next-line svelte/no-at-html-tags -- escaped above -->
-            <span class="snippet">{@html highlight(h.snippet)}</span>
-          </button>
-        </li>
-      {/each}
-    </ul>
+    <p class="count small">{searching ? "Searching" : plural(hits.length, "match", "matches")}</p>
+    {#if hits.length}
+      <ul class="list">
+        {#each hits as h (h.session_id + ":" + h.seg_id)}
+          <li>
+            <button class="ghost hit" onclick={() => (app.view = { name: "session", id: h.session_id, seekMs: h.start_ms })}>
+              <span class="title">{h.session_title}</span>
+              <span class="at">{clock(h.start_ms)}</span>
+              <!-- eslint-disable-next-line svelte/no-at-html-tags -- escaped above -->
+              <span class="snippet">{@html highlight(h.snippet)}</span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
   </section>
+{:else if query.trim().length > 0}
+  <p class="count small">Type at least 3 characters</p>
 {:else if app.sessions.length === 0}
   <div class="panel empty">
     <h2>No recordings yet</h2>
-    <p class="muted">Start a recording, or import an existing audio or video file.</p>
-    <div class="row"><button class="rec" onclick={() => (app.view = { name: "record" })}>● New recording</button><button onclick={importFiles}>Import…</button></div>
+    <p class="secondary">Record a class or meeting, or import an audio or video file you already have. Everything is transcribed on this computer.</p>
+    <div class="row"><button class="rec" onclick={() => (app.view = { name: "record" })}><Icon name="mic" />New recording</button><button onclick={importFiles}><Icon name="import" />Import</button></div>
   </div>
 {:else}
   <ul class="list">
@@ -96,14 +112,8 @@
       <li>
         <button class="ghost session" onclick={() => (app.view = { name: "session", id: s.id })}>
           <span class="title">{s.title}</span>
-          <span class="meta muted small">{date(s.created_at)} · {clock(s.duration_ms)}{s.tags.length ? " · " + s.tags.join(", ") : ""}</span>
-          <span class="chip {stateClass(s.state)}">
-            {STATE_LABEL[s.state]}
-            {#if app.progress[s.id]}
-              — {app.progress[s.id]?.stage}
-              {#if (app.progress[s.id]?.total ?? 0) > 1}{Math.round(((app.progress[s.id]?.done ?? 0) / (app.progress[s.id]?.total ?? 1)) * 100)}%{/if}
-            {/if}
-          </span>
+          <span class="meta">{date(s.created_at)}<span class="dot">·</span>{clock(s.duration_ms)}{#each s.tags as t (t)}<span class="tag">{t}</span>{/each}</span>
+          <span class="status {stateClass(s.state)}">{stateText(s)}</span>
         </button>
       </li>
     {/each}
@@ -111,15 +121,27 @@
 {/if}
 
 <style>
-  header { margin-bottom: 12px; }
-  .search input { width: 100%; padding: 8px 12px; margin-bottom: 16px; }
-  .list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-  .session, .hit { width: 100%; text-align: left; display: grid; gap: 2px 12px; padding: 10px 12px; border-radius: var(--radius); }
+  .head { display: flex; align-items: end; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+  .head p { margin-top: 4px; }
+  .search { position: relative; margin-bottom: 24px; color: var(--muted); }
+  .search :global(.icon) { position: absolute; left: 12px; top: 12px; }
+  .search input { height: 40px; padding-left: 36px; }
+  .count { color: var(--muted); margin-bottom: 8px; }
+  .list { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; box-shadow: var(--shadow); }
+  .list li + li { border-top: 1px solid var(--line); }
+  .session, .hit { width: 100%; height: auto; border-radius: 0; display: grid; justify-content: stretch; text-align: left; font-weight: 400; gap: 4px 16px; padding: 16px 20px; }
   .session { grid-template-columns: 1fr auto; }
   .session .meta { grid-column: 1; }
-  .session .chip { grid-row: 1 / span 2; grid-column: 2; align-self: center; }
-  .session:hover, .hit:hover { background: var(--panel); }
-  .title { font-weight: 600; }
-  .snippet :global(mark) { background: color-mix(in srgb, var(--accent) 25%, transparent); color: inherit; border-radius: 3px; }
-  .empty { max-width: 520px; }
+  .session .status { grid-row: 1 / span 2; grid-column: 2; }
+  .hit { grid-template-columns: 1fr auto; }
+  .hit .snippet { grid-column: 1 / -1; }
+  .title { font-size: 15px; line-height: 22px; font-weight: 500; color: var(--text); }
+  .meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+  .dot { color: var(--line-strong); }
+  .meta .tag { margin-left: 4px; }
+  .at { font-size: 13px; color: var(--accent); }
+  .snippet { font: 15px/24px var(--font-text); color: var(--text-2); }
+  .snippet :global(mark) { background: var(--accent-soft); color: var(--text); border-radius: 2px; padding: 0 2px; }
+  .empty { max-width: 560px; display: flex; flex-direction: column; gap: 12px; }
+  .empty .row { margin-top: 8px; }
 </style>

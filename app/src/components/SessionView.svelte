@@ -2,7 +2,8 @@
   import { onDestroy, onMount, tick } from "svelte";
   import { ask, save } from "@tauri-apps/plugin-dialog";
   import { app } from "../lib/app.svelte";
-  import { api, clock, errText, isSideTalk, speakerName, STATE_LABEL, type ExportFormat, type SessionDetail } from "../lib/api";
+  import { api, clock, stageName, errText, isSideTalk, languageName, plural, speakerName, STATE_LABEL, type ExportFormat, type SessionDetail } from "../lib/api";
+  import Icon from "./Icon.svelte";
 
   let { id, seekMs }: { id: string; seekMs?: number } = $props();
 
@@ -162,6 +163,14 @@
     app.view = { name: "library" };
   }
 
+  function stateClass(st: SessionDetail["session"]["state"]) {
+    return st === "ready" ? "ok" : st === "needs_attention" ? "danger" : st === "recording" ? "rec" : "warn";
+  }
+
+  function when(ms: number | null) {
+    return ms ? new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "";
+  }
+
   function confClass(c: number) {
     return c < 0.5 ? "low" : c < 0.75 ? "mid" : "";
   }
@@ -170,138 +179,159 @@
 {#if error}
   <p role="alert">{error}</p>
 {:else if !d}
-  <p class="muted">Loading…</p>
+  <p class="muted">Loading</p>
 {:else}
-  <header class="stack">
-    <div class="row">
-      <button class="ghost" onclick={() => (app.view = { name: "library" })} aria-label="Back to library">←</button>
+  <button class="ghost back sm" onclick={() => (app.view = { name: "library" })}><Icon name="arrow-left" />{app.workspace?.name ?? "Library"}</button>
+
+  <header class="head">
+    <div class="titles">
       {#if editingTitle}
-        <input class="title-in" bind:value={titleDraft} onblur={saveTitle} onkeydown={(e) => e.key === "Enter" && saveTitle()} aria-label="Title" />
+        <!-- svelte-ignore a11y_autofocus -->
+        <input class="title-in" bind:value={titleDraft} onblur={saveTitle} onkeydown={(e) => e.key === "Enter" && saveTitle()} aria-label="Title" autofocus />
       {:else}
-        <h1><button class="ghost title" onclick={() => (editingTitle = true)} title="Rename">{d.session.title}</button></h1>
+        <h1><button class="title" onclick={() => (editingTitle = true)} title="Rename">{d.session.title}</button></h1>
       {/if}
-      <span class="chip">{STATE_LABEL[d.session.state]}</span>
-      <span class="spacer"></span>
-      <select onchange={(e) => { const v = (e.target as HTMLSelectElement).value as ExportFormat; (e.target as HTMLSelectElement).value = ""; if (v) void exportAs(v); }} disabled={!d.transcript} aria-label="Export">
-        <option value="">Export…</option>
-        <option value="markdown">Notes + transcript (Markdown)</option>
-        <option value="txt">Transcript (text)</option>
-        <option value="srt">Subtitles (SRT)</option>
-        <option value="vtt">Subtitles (WebVTT)</option>
-        <option value="json">Data (JSON)</option>
-      </select>
-      <button class="danger" onclick={remove}>Delete</button>
+      <p class="meta">
+        <span class="status {stateClass(d.session.state)}">{STATE_LABEL[d.session.state]}</span>
+        <span>{when(d.session.started_at ?? d.session.created_at)}</span>
+        <span>{clock(d.session.duration_ms)}</span>
+        {#if d.session.language}<span>{languageName(d.session.language)}</span>{/if}
+      </p>
     </div>
-    <div class="row wrap small muted">
-      <span>{clock(d.session.duration_ms)}</span>
-      {#if d.session.language}<span>· {d.session.language}</span>{/if}
-      {#if d.transcript}<span>· {d.transcript.model_ids.join(", ")}</span>{/if}
-      <label class="inline">· Tags <input class="tags" bind:value={tagsDraft} onblur={saveTags} placeholder="comma, separated" /></label>
+    <div class="actions">
+      <label class="export" title="Export">
+        <span class="sr-only">Export</span>
+        <Icon name="export" />
+        <select onchange={(e) => { const v = (e.target as HTMLSelectElement).value as ExportFormat; (e.target as HTMLSelectElement).value = ""; if (v) void exportAs(v); }} disabled={!d.transcript}>
+          <option value="">Export</option>
+          <option value="markdown">Notes and transcript (Markdown)</option>
+          <option value="txt">Transcript (text)</option>
+          <option value="srt">Subtitles (SRT)</option>
+          <option value="vtt">Subtitles (WebVTT)</option>
+          <option value="json">Data (JSON)</option>
+        </select>
+      </label>
+      <button class="ghost danger" onclick={remove}><Icon name="trash" />Delete</button>
     </div>
   </header>
 
   {#if busy || progress}
-    <div class="panel stack processing" aria-live="polite">
-      <strong>Processing{progress ? `: ${progress.stage}` : "…"}</strong>
+    <div class="panel notice" aria-live="polite">
+      <strong>Processing{progress ? `: ${stageName(progress.stage)}` : ""}</strong>
       {#if progress && progress.total > 1}
         <div class="bar"><div style="width: {Math.round((progress.done / progress.total) * 100)}%"></div></div>
       {/if}
-      <p class="muted small">You can close this window; processing continues and resumes after a restart.</p>
+      <p class="small muted">You can close this window. Processing continues, and resumes after a restart.</p>
     </div>
   {/if}
 
   {#if d.session.state === "needs_attention"}
-    <div class="panel stack" role="alert">
-      <strong>Processing did not finish.</strong>
-      <p class="small">{d.jobs.filter((j) => j.status === "failed").map((j) => `${j.stage} (${j.error_code ?? "error"})`).join(", ") || "A step failed."}</p>
-      <div class="row"><button class="primary" onclick={() => retry("asr")}>Retry</button></div>
+    <div class="panel notice" role="alert">
+      <strong>Processing did not finish</strong>
+      <p class="small secondary">{d.jobs.filter((j) => j.status === "failed").map((j) => `${stageName(j.stage)} (${j.error_code ?? "error"})`).join(", ") || "A step failed."}</p>
+      <div><button class="primary" onclick={() => retry("asr")}>Try again</button></div>
     </div>
   {/if}
+
+  <dl class="facts">
+    {#if speakers.length > 0}
+      <dt>Speakers</dt>
+      <dd>
+        {#each speakers as s (s)}
+          <button class="sm speaker" onclick={() => renameSpeaker(s)} title="Rename this speaker">{speakerName(d, s)}<Icon name="pencil" size={12} /></button>
+        {/each}
+      </dd>
+      {#if isLecture && speakers.length > 1}
+        <dt><label for="teacher-sel">Teacher</label></dt>
+        <dd>
+          <select id="teacher-sel" class="sm" value={d.roles?.teacher ?? ""} onchange={changeTeacher} disabled={busy}>
+            {#if !d.roles}<option value="" disabled>Choose</option>{/if}
+            {#each speakers as s (s)}<option value={s}>{speakerName(d, s)}</option>{/each}
+          </select>
+          <span class="hint">Everyone else is a classmate. Their short side remarks stay out of the notes; questions, answers and longer contributions stay in.</span>
+        </dd>
+      {/if}
+    {/if}
+    {#if d.markers.length}
+      <dt>Bookmarks</dt>
+      <dd>
+        {#each d.markers as [ms, label], i (i)}
+          <button class="sm" onclick={() => { tab = "transcript"; void tick().then(() => seek(ms)); }}><Icon name="bookmark" size={12} />{label}<span class="mark">{clock(ms)}</span></button>
+        {/each}
+      </dd>
+    {/if}
+    <dt><label for="tags-in">Tags</label></dt>
+    <dd><input id="tags-in" class="tags sm" bind:value={tagsDraft} onblur={saveTags} placeholder="Comma separated" /></dd>
+  </dl>
 
   {#if audioUrl}
     <audio bind:this={audioEl} src={audioUrl} controls ontimeupdate={() => (nowMs = (audioEl?.currentTime ?? 0) * 1000)}></audio>
   {/if}
 
-  {#if speakers.length > 0}
-    <div class="row wrap speakers">
-      <span class="small muted">Speakers:</span>
-      {#each speakers as s (s)}
-        <button class="chip" onclick={() => renameSpeaker(s)} title="Rename speaker">{speakerName(d, s)} ✎</button>
-      {/each}
-      {#if isLecture && speakers.length > 1}
-        <label class="small muted" title="Who is teaching. Everyone else is a classmate: their short side remarks are left out of the notes; questions, answers and longer contributions such as a presentation are kept.">
-          Teacher
-          <select value={d.roles?.teacher ?? ""} onchange={changeTeacher} disabled={busy}>
-            {#if !d.roles}<option value="" disabled>Choose…</option>{/if}
-            {#each speakers as s (s)}<option value={s}>{speakerName(d, s)}</option>{/each}
-          </select>
-        </label>
-      {/if}
-      {#if d.markers.length}
-        <span class="small muted">· Bookmarks:</span>
-        {#each d.markers as [ms, label], i (i)}<button class="chip" onclick={() => { tab = "transcript"; void tick().then(() => seek(ms)); }}>{label} {clock(ms)}</button>{/each}
-      {/if}
-    </div>
-  {/if}
-
   <div class="tabs" role="tablist">
-    <button role="tab" aria-selected={tab === "notes"} class:sel={tab === "notes"} onclick={() => (tab = "notes")}>Notes</button>
-    <button role="tab" aria-selected={tab === "transcript"} class:sel={tab === "transcript"} onclick={() => (tab = "transcript")}>
-      Transcript {#if d.transcript_kind === "live"}<span class="chip warn">provisional</span>{/if}
+    <button role="tab" class="ghost" aria-selected={tab === "notes"} class:sel={tab === "notes"} onclick={() => (tab = "notes")}>Notes</button>
+    <button role="tab" class="ghost" aria-selected={tab === "transcript"} class:sel={tab === "transcript"} onclick={() => (tab = "transcript")}>
+      Transcript{#if d.transcript_kind === "live"}<span class="tag warn">Provisional</span>{/if}
     </button>
+    <span class="spacer"></span>
+    {#if tab === "notes" && d.note}
+      <label class="inline small template">Template
+        <select class="sm" value={d.template ?? d.note.template} onchange={changeTemplate} disabled={busy}>
+          {#each templates as [tid, name] (tid)}<option value={tid}>{name}</option>{/each}
+        </select>
+      </label>
+    {/if}
+    {#if tab === "transcript" && d.transcript}
+      <span class="small muted">{d.transcript.model_ids.join(", ")}</span>
+    {/if}
   </div>
 
   {#if tab === "notes"}
-    <section class="panel stack" role="tabpanel">
+    <div class="panel sheet" role="tabpanel">
       {#if d.note}
-        <div class="row">
-          <span class="small muted">Generated by {d.note.body.generator === "extractive" ? "extractive summary (no language model)" : d.note.body.generator}</span>
-          <span class="spacer"></span>
-          <label class="inline small">Template
-            <select value={d.template ?? d.note.template} onchange={changeTemplate} disabled={busy}>
-              {#each templates as [tid, name] (tid)}<option value={tid}>{name}</option>{/each}
-            </select>
-          </label>
-        </div>
-        {#if d.note.body.title}<h2>{d.note.body.title}</h2>{/if}
-        <p>{d.note.body.summary}</p>
-        {#if (d.note.body.summary_dropped ?? 0) + d.note.body.dropped_unsupported > 0}
-          <p class="small muted">Removed as not supported by the transcript: {d.note.body.dropped_unsupported} note item(s), {d.note.body.summary_dropped ?? 0} summary sentence(s).</p>
-        {/if}
+        {#if d.note.body.title}<h2 class="note-title">{d.note.body.title}</h2>{/if}
+        <p class="summary">{d.note.body.summary}</p>
         {#each d.note.body.sections.filter((s) => s.items.length) as sec (sec.key)}
-          <h3>{sec.title}</h3>
-          <ul>
-            {#each sec.items as it, i (i)}
-              <li class:unverified={!it.verified}>
-                {it.text}
-                {#each it.citations.slice(0, 3) as c (c)}
-                  <button class="cite" onclick={() => cite(c)} title="Show in transcript">[{clock(d.transcript?.segments.find((s) => s.id === c)?.start_ms ?? 0)}]</button>
-                {/each}
-                {#if !it.verified}<span class="chip warn" title="Could not be matched to the transcript; check it">unverified</span>{/if}
-              </li>
-            {/each}
-          </ul>
+          <section>
+            <h3>{sec.title}</h3>
+            <ul>
+              {#each sec.items as it, i (i)}
+                {@const cut = it.text.lastIndexOf(" ")}
+                <li class:unverified={!it.verified}>
+                  <span>{it.text.slice(0, cut + 1)}<span class="keep">{it.text.slice(cut + 1)}{#each it.citations.slice(0, 3) as c (c)}<button class="cite" onclick={() => cite(c)} title="Show in transcript">{clock(d.transcript?.segments.find((s) => s.id === c)?.start_ms ?? 0)}</button>{/each}</span></span>
+                  {#if !it.verified}<span class="tag warn" title="Could not be matched to the transcript; check it">Unverified</span>{/if}
+                </li>
+              {/each}
+            </ul>
+          </section>
         {/each}
+        <footer class="small muted">
+          Written by {d.note.body.generator === "extractive" ? "an extractive summary (no language model)" : d.note.body.generator} on this computer.
+          {#if (d.note.body.summary_dropped ?? 0) + d.note.body.dropped_unsupported > 0}
+            Removed as not supported by the transcript: {plural(d.note.body.dropped_unsupported, "note item")}, {plural(d.note.body.summary_dropped ?? 0, "summary sentence")}.
+          {/if}
+        </footer>
       {:else}
         <p class="muted">{busy ? "Notes will appear when processing finishes." : "No notes yet."}</p>
       {/if}
-    </section>
+    </div>
   {:else}
     <section class="panel transcript" role="tabpanel">
       {#if d.transcript}
         {#each d.transcript.segments as s (s.id)}
-          <div class="seg" id="seg-{s.id}" class:active={activeSeg === s.id} class:aside={isSideTalk(d, s.id)} title={isSideTalk(d, s.id) ? "A classmate's side remark: kept in the transcript, left out of the lecture notes" : undefined}>
-            <button class="ghost ts small muted" onclick={() => seek(s.start_ms)}>{clock(s.start_ms)}</button>
+          {@const aside = isSideTalk(d, s.id)}
+          <div class="seg" id="seg-{s.id}" class:active={activeSeg === s.id} class:aside>
+            <button class="ghost ts" onclick={() => seek(s.start_ms)} title="Play from here">{clock(s.start_ms)}</button>
             <div>
-              <strong class="spk">{speakerName(d, s.speaker)}</strong>
-              <p>
-                {#each s.words as w, i (i)}<span class="w {confClass(w.confidence)}" class:ov={w.overlap} title={w.confidence < 0.75 ? `Low confidence (${Math.round(w.confidence * 100)}%)` : undefined}>{w.text}</span>{" "}{/each}
+              <p class="spk">{speakerName(d, s.speaker)}{#if aside}<span class="aside-note" title="Kept in the transcript, left out of the lecture notes">Side remark</span>{/if}</p>
+              <p class="words">
+                {#each s.words as w, i (i)}<span class="w {confClass(w.confidence)}" class:ov={w.overlap} title={w.confidence < 0.75 ? `Low confidence (${Math.round(w.confidence * 100)}%)` : w.overlap ? "Said while someone else was talking" : undefined}>{w.text}</span>{" "}{/each}
               </p>
             </div>
           </div>
         {/each}
         {#each d.transcript.gaps as [a, b], i (i)}
-          <p class="small muted">Audio {clock(a)}–{clock(b)} could not be transcribed.</p>
+          <p class="small muted gap">Audio {clock(a)}–{clock(b)} could not be transcribed.</p>
         {/each}
       {:else}
         <p class="muted">{busy ? "The transcript will appear when processing finishes." : "No transcript."}</p>
@@ -311,26 +341,69 @@
 {/if}
 
 <style>
-  header { margin-bottom: 12px; }
-  h1 { margin: 0; }
-  .title { font-size: 1.35rem; font-weight: 700; padding: 0 4px; }
-  .title-in { font-size: 1.2rem; min-width: 320px; }
-  .tags { padding: 2px 6px; width: 220px; }
-  .processing { margin-bottom: 12px; }
-  audio { width: 100%; margin: 8px 0; }
-  .speakers { margin: 4px 0 12px; }
-  .tabs { display: flex; gap: 4px; margin-bottom: 8px; }
-  .tabs button { border: none; background: transparent; border-bottom: 2px solid transparent; border-radius: 0; }
-  .tabs .sel { border-bottom-color: var(--accent); font-weight: 600; }
-  .cite { border: none; background: none; color: var(--accent); padding: 0 2px; font-size: 12px; }
-  .unverified { color: var(--muted); }
-  .transcript { display: flex; flex-direction: column; gap: 10px; }
-  .seg { display: grid; grid-template-columns: 64px 1fr; gap: 8px; padding: 4px; border-radius: 6px; }
-  .seg.active { background: var(--chip); }
-  .seg.aside { opacity: 0.6; }
-  .seg p { margin: 0; }
-  .spk { font-size: 12px; }
-  .w.mid { text-decoration: underline dotted var(--warn); }
-  .w.low { text-decoration: underline wavy var(--danger); }
-  .w.ov { font-style: italic; }
+  .back { margin: 0 0 16px -8px; color: var(--text-2); font-weight: 400; }
+  .head { display: flex; align-items: start; justify-content: space-between; gap: 24px; margin-bottom: 24px; }
+  .titles { min-width: 0; }
+  h1 { font-size: 32px; line-height: 40px; }
+  .title { all: unset; cursor: text; border-radius: var(--r-sm); }
+  .title:hover { box-shadow: 0 2px 0 var(--line-strong); }
+  .title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .title-in { font: 500 28px/40px var(--font-display); height: 44px; min-width: 420px; }
+  .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 8px; color: var(--muted); font-size: 13px; }
+  .actions { display: flex; gap: 8px; flex: none; padding-top: 4px; }
+  .export { position: relative; flex-direction: row; font-weight: 500; }
+  .export :global(.icon) { position: absolute; left: 12px; top: 8px; pointer-events: none; }
+  .export select { padding-left: 32px; width: 120px; }
+
+  .notice { display: flex; flex-direction: column; gap: 8px; padding: 16px 20px; margin-bottom: 24px; }
+
+  .facts { display: grid; grid-template-columns: 96px 1fr; gap: 12px 16px; align-items: center; margin: 0 0 24px; }
+  dt { color: var(--muted); font-size: 13px; }
+  dt label { font-weight: 400; }
+  dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .speaker :global(.icon) { color: var(--muted); }
+  .mark { color: var(--accent); }
+  .hint { color: var(--muted); font-size: 12px; line-height: 16px; max-width: 520px; }
+  .tags { width: 280px; height: 28px; }
+  select.sm { height: 28px; font-size: 13px; }
+
+  audio { width: 100%; margin-bottom: 24px; }
+
+  .tabs { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 24px; }
+  .tabs [role="tab"] { height: 40px; padding: 0 12px; border-radius: 0; margin-bottom: -1px; border-bottom: 2px solid transparent; color: var(--muted); }
+  .tabs [role="tab"]:hover:not(:disabled) { background: transparent; color: var(--text); }
+  .tabs .sel { color: var(--text); border-bottom-color: var(--text); }
+  .tabs .tag { margin-left: 8px; }
+  .template { color: var(--muted); }
+
+  .sheet { padding: 40px 48px; }
+  .sheet > * { max-width: 68ch; }
+  .note-title { font-size: 28px; line-height: 36px; margin-bottom: 12px; }
+  .summary { font: 18px/30px var(--font-text); color: var(--text-2); }
+  .sheet section { margin-top: 32px; }
+  .sheet h3 { font-size: 18px; line-height: 24px; margin-bottom: 8px; }
+  .sheet ul { margin: 0; padding-left: 20px; font: 16px/26px var(--font-text); }
+  .sheet li + li { margin-top: 6px; }
+  .sheet li::marker { color: var(--muted); }
+  .cite { all: unset; cursor: pointer; margin-left: 8px; font: 500 12px/16px var(--font-ui); color: var(--accent); border-bottom: 1px solid transparent; }
+  .cite:hover { border-bottom-color: currentColor; }
+  .cite:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+  .keep { white-space: nowrap; }
+  .unverified > span:first-child { color: var(--muted); }
+  .sheet .tag { margin-left: 6px; vertical-align: 1px; }
+  .sheet footer { margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--line); }
+
+  .transcript { display: flex; flex-direction: column; gap: 4px; padding: 24px 24px 24px 12px; }
+  .seg { display: grid; grid-template-columns: 64px 1fr; gap: 12px; padding: 8px 12px 8px 0; border-radius: var(--r-md); scroll-margin: 96px; }
+  .seg.active { background: var(--accent-soft); }
+  .ts { height: 24px; padding: 0 8px; justify-self: end; font-size: 12px; font-weight: 400; color: var(--muted); }
+  .ts:hover:not(:disabled) { color: var(--accent); }
+  .spk { font-size: 12px; line-height: 24px; font-weight: 500; color: var(--text-2); display: flex; gap: 8px; align-items: center; }
+  .aside-note { font-weight: 400; color: var(--muted); }
+  .words { font: 16px/26px var(--font-text); max-width: 72ch; }
+  .seg.aside .words { color: var(--muted); }
+  .w.mid { text-decoration: underline dotted var(--warn); text-underline-offset: 3px; }
+  .w.low { text-decoration: underline wavy var(--danger); text-underline-offset: 3px; }
+  .w.ov { background: var(--raised); border-radius: 2px; }
+  .gap { padding-left: 76px; }
 </style>

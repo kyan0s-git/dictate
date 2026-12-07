@@ -145,6 +145,16 @@ export function clock(ms: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${String(m).padStart(2, "0")}:${ss}`;
 }
 
+/** "1 recording", "3 recordings". */
+export function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+const LANGS: Record<string, string> = { en: "English", de: "German", es: "Spanish", fr: "French", it: "Italian", nl: "Dutch", pt: "Portuguese", pl: "Polish" };
+export function languageName(code: string): string {
+  return LANGS[code] ?? code.toUpperCase();
+}
+
 export function bytes(n: number): string {
   if (n >= 1e9) return `${(n / 1e9).toFixed(1)} GB`;
   if (n >= 1e6) return `${(n / 1e6).toFixed(0)} MB`;
@@ -160,6 +170,32 @@ export const STATE_LABEL: Record<SessionState, string> = {
   needs_attention: "Needs attention",
   recovering: "Recovering",
 };
+
+/** What a processing stage does, in plain words. */
+export const STAGE_LABEL: Record<string, string> = {
+  diarize: "finding speakers",
+  asr: "transcribing",
+  align: "lining up words and speakers",
+  notes: "writing notes",
+  transcode: "compressing audio",
+};
+export function stageName(stage: string): string {
+  return STAGE_LABEL[stage] ?? stage;
+}
+
+const ROLE_LABEL: Record<string, string> = {
+  final_asr: "Transcription",
+  live_asr: "Live captions",
+  llm: "Notes",
+  segmentation: "Speaker detection",
+  embedding: "Voice matching",
+  vad: "Speech detection",
+  denoiser: "Noise reduction",
+  voice_extractor: "Voice separation",
+};
+export function roleName(role: string): string {
+  return ROLE_LABEL[role] ?? role.replaceAll("_", " ");
+}
 
 /** A classmate's side talk in a lecture: shown dimmed and kept out of the notes. */
 export function isSideTalk(d: SessionDetail, segId: number): boolean {

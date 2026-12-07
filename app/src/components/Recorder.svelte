@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { app } from "../lib/app.svelte";
   import { api, clock, errText, type Device, type SystemAudioSupport } from "../lib/api";
+  import Icon from "./Icon.svelte";
 
   let devices = $state<Device[]>([]);
   let sysSupport = $state<SystemAudioSupport | null>(null);
@@ -40,6 +41,7 @@
     try {
       app.captions = [];
       app.partial = null;
+      app.recSources = [...(useMic ? (["mic"] as const) : []), ...(systemDevice ? (["system"] as const) : [])];
       await api.startRecording({
         workspace_id: app.workspaceId,
         title,
@@ -108,6 +110,11 @@
     }
   }
 
+  function sourceLabel(i: number) {
+    const src = app.recSources[i];
+    return src === "mic" ? "Microphone" : src === "system" ? "Computer audio" : `Input ${i + 1}`;
+  }
+
   function meter(db: number) {
     return Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
   }
@@ -125,95 +132,131 @@
 <svelte:window onkeydown={onKey} />
 
 {#if !active}
-  <div class="panel stack setup">
+  <header class="page-head">
     <h1>New recording</h1>
-    <label>Title <input bind:value={title} placeholder="e.g. Weekly product sync" /></label>
-    <label class="inline"><input type="checkbox" bind:checked={useMic} /> Microphone</label>
-    {#if useMic}
-      <label>Microphone device
-        <select bind:value={micDevice}>
+    <p class="secondary">Recorded and transcribed on this computer, into {app.workspace?.name ?? "this workspace"}</p>
+  </header>
+  <div class="panel setup">
+    <label>Title
+      <input bind:value={title} placeholder="e.g. Lecture 15: Photosynthesis" />
+    </label>
+
+    <fieldset>
+      <legend>Sources</legend>
+      <label class="inline"><input type="checkbox" bind:checked={useMic} />Microphone</label>
+      {#if useMic}
+        <select bind:value={micDevice} aria-label="Microphone">
           <option value="">System default</option>
           {#each mics as d (d.name)}<option value={d.name}>{d.name}{d.is_default ? " (default)" : ""}</option>{/each}
         </select>
+      {/if}
+      <label class="sub">Computer audio, for online meetings and videos
+        <select bind:value={systemDevice} disabled={sysSupport?.supported === false}>
+          <option value="">Off</option>
+          {#if sysSupport?.supported !== false}
+            {#each loopbacks as d (d.name)}<option value={d.name}>{d.name}</option>{/each}
+          {/if}
+        </select>
       </label>
-    {/if}
-    <label>Also record computer audio (meetings, videos)
-      <select bind:value={systemDevice} disabled={sysSupport?.supported === false}>
-        <option value="">Off</option>
-        {#if sysSupport?.supported !== false}
-          {#each loopbacks as d (d.name)}<option value={d.name}>{d.name}</option>{/each}
-        {/if}
-      </select>
+      {#if sysSupport && !sysSupport.supported}
+        <p class="field-note" role="note">{sysSupport.note}</p>
+      {:else if loopbacks.length === 0}
+        <p class="field-note">No computer-audio source found. {sysSupport?.note ?? ""}</p>
+      {/if}
+    </fieldset>
+
+    <label class="inline">
+      <input type="checkbox" bind:checked={liveCaptions} />
+      <span>Live captions <span class="field-note">A small, fast model. The final transcript is more accurate.</span></span>
     </label>
-    {#if sysSupport && !sysSupport.supported}
-      <p class="muted small" role="note">{sysSupport.note}</p>
-    {:else if loopbacks.length === 0}
-      <p class="muted small">No system-audio source found. {sysSupport?.note ?? ""}</p>
-    {/if}
-    <label class="inline"><input type="checkbox" bind:checked={liveCaptions} /> Show live captions (uses a small model; the final transcript is more accurate)</label>
     <label class="inline consent">
       <input type="checkbox" bind:checked={consent} />
-      Everyone being recorded knows and has agreed, where the law requires it.
+      <span>Everyone being recorded knows, and has agreed where the law requires it</span>
     </label>
-    <div class="row">
-      <button class="rec" onclick={start} disabled={busy || !consent || (!useMic && !systemDevice)}>● Start recording</button>
+
+    <div class="start">
+      <button class="rec big" onclick={start} disabled={busy || !consent || (!useMic && !systemDevice)}><Icon name="mic" />Start recording</button>
+      <p class="field-note">Audio is encrypted and saved every second, so a crash loses at most a second.</p>
     </div>
-    <p class="muted small">Audio is encrypted and written to disk every second, so a crash or power loss loses at most about one second.</p>
   </div>
 {:else}
-  <div class="stack">
-    <header class="row">
-      <span class="chip rec" class:paused aria-live="polite">{paused ? "❚❚ Paused" : "● Recording"}</span>
-      <span class="time" class:muted={paused} aria-label="Elapsed time">{clock(rec?.elapsed_ms ?? 0)}</span>
-      <span class="spacer"></span>
-      <button onclick={markNow} disabled={paused} title="Bookmark this moment (M)">Bookmark</button>
-      {#if paused}
-        <button class="primary" onclick={() => setPaused(false)} disabled={pausing || busy} title="Resume recording (Space)">▶ Resume</button>
-      {:else}
-        <button onclick={() => setPaused(true)} disabled={pausing || busy} title="Pause recording (Space)">❚❚ Pause</button>
-      {/if}
-      <button class:primary={!paused} onclick={stop} disabled={busy} title="Stop recording and make the transcript and notes">■ Stop and process</button>
-    </header>
-    {#if paused}
-      <p class="small muted" role="status">Paused — nothing is being recorded. Resume to continue the same recording, or stop to process what you have.</p>
-    {/if}
-
-    <div class="levels" class:idle={paused}>
-      {#each rec?.levels_dbfs ?? [] as db, i (i)}
-        <div class="lv">
-          <span class="small muted">{i === 0 && useMic ? "Mic" : "Computer"}</span>
-          <div class="bar" role="meter" aria-valuemin={-60} aria-valuemax={0} aria-valuenow={Math.round(db)} aria-label="Input level">
-            <div style="width: {meter(db)}%; background: {db > -3 ? 'var(--danger)' : 'var(--ok)'}"></div>
-          </div>
-        </div>
-      {/each}
+  <header class="live-head">
+    <div class="clock">
+      <span class="status {paused ? 'warn' : 'rec'}" aria-live="polite">{paused ? "Paused" : "Recording"}</span>
+      <span class="time" class:dim={paused} aria-label="Elapsed time">{clock(rec?.elapsed_ms ?? 0)}</span>
     </div>
-    {#if rec?.clipped}<p class="small" style="color: var(--warn)">Input is clipping — lower the input volume.</p>{/if}
-    {#if rec && rec.disk !== "ok"}<p class="small" style="color: var(--danger)">Disk space is {rec.disk === "low" ? "low" : "very low"}. Recording will stop safely before the disk is full.</p>{/if}
-
-    <section class="panel captions" bind:this={captionBox} aria-live="polite" aria-label="Live captions">
-      {#if app.captions.length === 0 && !app.partial}
-        <p class="muted">Live captions will appear here.</p>
+    <div class="row">
+      <button onclick={markNow} disabled={paused} title="Bookmark this moment"><Icon name="bookmark" />Bookmark<kbd>M</kbd></button>
+      {#if paused}
+        <button class="primary" onclick={() => setPaused(false)} disabled={pausing || busy} title="Resume recording"><Icon name="play" />Resume<kbd>Space</kbd></button>
+      {:else}
+        <button onclick={() => setPaused(true)} disabled={pausing || busy} title="Pause recording"><Icon name="pause" />Pause<kbd>Space</kbd></button>
       {/if}
-      {#each app.captions as c, i (i)}
-        <p><span class="muted small">{clock(c.start_ms)}</span> {c.text}</p>
-      {/each}
-      {#if app.partial}<p class="partial">{app.partial.text}</p>{/if}
-    </section>
-    {#if (rec?.captions_dropped_ms ?? 0) > 0}
-      <p class="muted small">Live captions are skipping some audio to keep up. The recording itself is complete.</p>
-    {/if}
+      <button class:primary={!paused} onclick={stop} disabled={busy} title="Stop recording and make the transcript and notes"><Icon name="stop" />Stop and process</button>
+    </div>
+  </header>
+  {#if paused}
+    <p class="note" role="status">Nothing is being recorded. Resume to continue this recording, or stop to process what you have.</p>
+  {/if}
+
+  <div class="levels" class:idle={paused}>
+    {#each rec?.levels_dbfs ?? [] as db, i (i)}
+      <span class="lv-name">{sourceLabel(i)}</span>
+      <div class="meter" role="meter" aria-valuemin={-60} aria-valuemax={0} aria-valuenow={Math.round(db)} aria-label="{sourceLabel(i)} level">
+        <div class:hot={db > -3} style="transform: scaleX({meter(db) / 100})"></div>
+      </div>
+    {/each}
   </div>
+  {#if rec?.clipped}<p class="note warn">The input is clipping. Lower the input volume.</p>{/if}
+  {#if rec && rec.disk !== "ok"}<p class="note danger">Disk space is {rec.disk === "low" ? "low" : "very low"}. Recording will stop safely before the disk is full.</p>{/if}
+
+  <section class="panel captions" bind:this={captionBox} aria-live="polite" aria-label="Live captions">
+    {#if app.captions.length === 0 && !app.partial}
+      <p class="muted empty">Live captions will appear here</p>
+    {/if}
+    {#each app.captions as c, i (i)}
+      <p class="cap"><span class="at">{clock(c.start_ms)}</span><span>{c.text}</span></p>
+    {/each}
+    {#if app.partial}<p class="cap partial"><span class="at">{clock(app.partial.start_ms)}</span><span>{app.partial.text}</span></p>{/if}
+  </section>
+  {#if (rec?.captions_dropped_ms ?? 0) > 0}
+    <p class="note">Live captions are skipping some audio to keep up. The recording itself is complete.</p>
+  {/if}
 {/if}
 
 <style>
-  .setup { max-width: 560px; }
-  .consent { padding: 8px; border-radius: 8px; background: var(--chip); }
-  .time { font-variant-numeric: tabular-nums; font-size: 1.4rem; font-weight: 600; }
-  .levels { display: grid; gap: 6px; }
-  .levels.idle { opacity: 0.35; }
-  .chip.paused { background: var(--chip); color: var(--warn); }
-  .lv { display: grid; grid-template-columns: 70px 1fr; align-items: center; gap: 8px; }
-  .captions { min-height: 300px; max-height: 60vh; overflow: auto; font-size: 1.05rem; }
-  .partial { color: var(--muted); font-style: italic; }
+  .page-head { margin-bottom: 24px; }
+  .page-head p { margin-top: 4px; }
+  .setup { max-width: 640px; display: flex; flex-direction: column; gap: 24px; }
+  fieldset { border: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  legend { font-weight: 500; padding: 0; margin-bottom: 8px; }
+  .sub { margin-top: 8px; font-weight: 400; color: var(--text-2); }
+  .inline .field-note { display: block; margin-top: 2px; }
+  .inline > span { line-height: 20px; }
+  .consent { padding: 12px 16px; border-radius: var(--r-md); background: var(--raised); }
+  .start { display: flex; flex-direction: column; align-items: start; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); padding-top: 24px; }
+  .big { height: 40px; padding: 0 20px; }
+
+  .live-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+  .clock { display: flex; flex-direction: column; gap: 4px; }
+  .time { font: 400 48px/52px var(--font-display); font-variant-numeric: tabular-nums; }
+  .time.dim { color: var(--muted); }
+  kbd { margin-left: 2px; }
+  button.primary kbd { color: inherit; border-color: currentColor; opacity: 0.6; }
+  .note { font-size: 13px; color: var(--text-2); margin-bottom: 16px; }
+  .note.warn { color: var(--warn); }
+  .note.danger { color: var(--danger); }
+
+  .levels { display: grid; grid-template-columns: 120px 1fr; gap: 12px 16px; align-items: center; margin-bottom: 24px; }
+  .levels.idle { opacity: 0.4; }
+  .lv-name { font-size: 13px; color: var(--muted); }
+  .meter { height: 6px; border-radius: 3px; background: var(--raised); overflow: hidden; }
+  .meter > div { height: 100%; background: var(--ok); transform-origin: left; transition: transform 120ms linear; }
+  .meter > div.hot { background: var(--danger); }
+
+  .captions { min-height: 320px; max-height: 60vh; overflow: auto; padding: 32px 40px; display: flex; flex-direction: column; gap: 12px; }
+  .cap { display: grid; grid-template-columns: 56px 1fr; gap: 16px; font: 18px/30px var(--font-text); max-width: 80ch; }
+  .cap .at { font: 12px/30px var(--font-ui); color: var(--muted); }
+  .partial { color: var(--muted); }
+  .empty { font-family: var(--font-text); font-size: 16px; }
 </style>
