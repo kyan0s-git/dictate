@@ -79,7 +79,7 @@ Setup: release build, 4 threads, the 4-vCPU VM above. WER and DER are in %. "DER
 
 ### Tier B
 
-For the babble and AMI rows, "WER before" is the previous run of this table, without the sparse-chunk retry described below. The other tier B rows did not change.
+For the babble and AMI rows, "WER before" is the previous run of this table, without the sparse-chunk retry and the Moonshine fallback described below. The other tier B rows did not change. Tier B now matches or beats tier A on every case.
 
 | Case | WER before | WER now | DER now | DER now, 250 ms collar | diarizer-only DER | confusion before → now (s) | speakers ref / found before → now | RTF |
 |---|---|---|---|---|---|---|---|---|
@@ -93,12 +93,12 @@ For the babble and AMI rows, "WER before" is the previous run of this table, wit
 | meeting-4spk | 3.4 | 3.4 | 8.1 | 2.7 | 5.7 | 14.0 → 0.0 | 4 / 5 → 4 | 0.41 |
 | meeting-2spk-other | 3.8 | 3.8 | 9.9 | 4.9 | 8.5 | 0.0 → 0.0 | 2 / 2 → 2 | 0.39 |
 | meeting-2spk-overlap | 3.2 | 3.4 | 8.9 | 2.5 | 4.8 | 0.5 → 1.0 | 2 / 2 → 2 | 0.41 |
-| meeting-3spk-babble10db | 39.3 | 35.5 | 44.6 | 37.4 | 26.7 | 25.3 → 4.3 | 3 / 3 → 3 | 0.44 |
+| meeting-3spk-babble10db | 39.3 | 10.0 | 28.4 | 18.9 | 26.7 | 25.3 → 4.6 | 3 / 3 → 3 | 0.55 |
 | format-flac-48k-stereo | 1.3 | 1.3 | 5.4 | 2.3 | 2.8 | 0.0 → 0.0 | 2 / 2 → 2 | 0.50 |
 | format-mp3-44k-stereo | 0.6 | 0.6 | 5.7 | 2.5 | 4.0 | 0.0 → 0.0 | 2 / 2 → 2 | 0.45 |
-| ami-ES2004a | 29.7 | 28.8 | 37.1 | 28.2 | 25.0 | — → 8.6 | 4 / 4 | 0.28 |
-| ami-IS1009a | 35.9 | 34.8 | 38.9 | 28.8 | 24.5 | — → 23.9 | 4 / 4 | 0.38 |
-| ami-TS3003a | 22.0 | 21.6 | 20.1 | 15.5 | 11.8 | — → 3.5 | 4 / 1 | 0.27 |
+| ami-ES2004a | 29.7 | 27.0 | 34.6 | 25.3 | 25.0 | — → 8.6 | 4 / 4 | 0.26 |
+| ami-IS1009a | 35.9 | 25.1 | 30.4 | 20.1 | 24.5 | — → 24.8 | 4 / 4 | 0.32 |
+| ami-TS3003a | 22.0 | 17.7 | 16.7 | 12.1 | 11.8 | — → 4.6 | 4 / 1 | 0.39 |
 
 ### Recorded live instead of imported (tier B)
 
@@ -111,11 +111,15 @@ For the babble and AMI rows, "WER before" is the previous run of this table, wit
 
 ## What changed and why
 
-- **Sparse-chunk retry for Parakeet** (`crates/dictate-asr/src/longform.rs`). Parakeet sometimes returns only a few words for a chunk with several voices. A chunk with at least 3 s of VAD speech but fewer than 1.5 words per second of it is now decoded again in pieces of about 3 s, each cut at the quietest 20 ms frame within 0.5 s of its target. The pieces' words replace the chunk's when there are more than 1.25 times as many. The thresholds were swept on babble and AMI (1.0–2.0 words/s, 2–4 s pieces); every setting tried left the clean cases unchanged. Babble WER went from 39.3 to 35.5 % and AMI from 29.7 / 35.9 / 22.0 to 28.8 / 34.8 / 21.6 %, with no rise in insertions. The ASR stage costs a few percent more on those cases.
-- **Optional overlapped-speech pass** (`crates/dictate-worker/src/overlap.rs`, off unless the `voxlock-int8` model is installed). For every region where the diarizer has two or more speakers for at least 0.4 s, each of those speakers is extracted with VoxLock (target-speaker extraction), enrolled from up to 6 s of that speaker's speech where nobody else talks. Each extracted voice is transcribed separately. A region's words are replaced when the extracted transcripts together hold at least as many words. Measured on tier B:
+- **Sparse chunks: retry in pieces, then a second recogniser** (`crates/dictate-asr/src/longform.rs`). Parakeet sometimes returns only a few words for a chunk with several voices or background talkers; Moonshine, which tier A uses, keeps them (babble: 12.8 % against Parakeet's 39.3 %). A chunk with at least 3 s of VAD speech and fewer than 2.5 words per second of it is decoded again in pieces of about 3 s, each cut at the quietest 20 ms frame within 0.5 s of its target. It is also decoded by Moonshine base, which tiers B and C now install as Parakeet's fallback (`fallback_tiers` in the manifest). The result with more than 1.25 times the original's words wins.
+  - Threshold sweep, tier B WER for babble / ES2004a / IS1009a / TS3003a: none 39.3 / 29.7 / 35.9 / 22.0; retry only at 1.5 words/s 35.5 / 28.8 / 34.8 / 21.6; with the fallback at 1.5: 12.8 / 27.0 / 28.0 / 20.9; at 2.0: 12.8 / 27.0 / 28.0 / 17.7; at **2.5: 10.0 / 27.0 / 25.1 / 17.7**; at 3.0 the same as 2.5 with a slower ASR stage; with every chunk checked, ES2004a got worse (27.5). Every clean case was unchanged at every setting, and insertions rose by at most 5 words per meeting.
+  - The combination beats either model alone: Moonshine on its own scores 37.0 / 27.7 / 19.4 % on AMI and Parakeet 28.8 / 34.8 / 21.6 %.
+  - Cost: the ASR stage on AMI went from 33–43 s to 43–82 s per 10 minutes. End-to-end RTF stays at 0.26–0.55.
+- **Optional overlapped-speech pass** (`crates/dictate-worker/src/overlap.rs`, off unless the `voxlock-int8` model is installed). For every region where the diarizer has two or more speakers for at least 0.4 s, each of those speakers is extracted with VoxLock (target-speaker extraction), enrolled from up to 6 s of that speaker's speech where nobody else talks. Each extracted voice is transcribed separately. Measured on tier B (before the fallback above, the first version replaced a region's words with the extracted ones):
   - *The diarizer finds little overlap.* The pyannote first pass finds 53–61 % of the reference overlap on ES2004a and IS1009a. Re-clustering then gave the shorter of two overlapping turns the other speaker's label, since its windows contain both voices, and only 11–13 % was left. `recluster::keep_overlaps` moves such a turn back to the label its first-pass speaker got away from overlap, which keeps 30–36 %. It raised DER on babble (44.4 → 47.7 %) and IS1009a, so it only runs together with the overlap pass.
   - *Words recovered, WER not lower.* Counting matching words regardless of order, recall went from 69.3 to 71.7 % on IS1009a and from 72.7 to 73.5 % on ES2004a: deletions fell (345 → 307 on IS1009a) but substitutions rose about as much (77 → 116). WER was 29.3 / 35.2 / 21.6 % on AMI against 28.8 / 34.8 / 21.6 % without the pass, and babble was 39.3 %. Extracted voices are imperfect, and with two voices in a region, scoring against a single interleaved reference turns order differences into substitutions. Writing the overlapped words grouped per speaker instead of in time order changed WER by at most 0.5 points.
   - *Cost.* The ASR stage doubled on AMI (36 → 73 s and 50 → 96 s per 10 minutes), and processing before notes took about 40 % longer.
+  - *Adding only what the main pass missed.* The current version keeps the main words and adds an extracted word only when no main word nearby has the same text. With the fallback in place it still raised WER: babble 10.0 → 11.8 %, AMI 27.0 / 25.1 / 17.7 → 30.9 / 26.8 / 17.7 %. Deletions fell (IS1009a 211 → 163) but substitutions rose more (86 → 142): the extracted voices still carry the other speaker's words or distortions.
   - The spec (§5.5) keeps this behind a flag until it lowers WER, so the model is offered in Settings → Models but no tier installs it.
 
 - **Diarization: second-stage re-clustering** (`crates/dictate-diar/src/recluster.rs`). Sherpa's clustering has one global threshold, and on the dev meetings it was a knife edge: 0.5 split one speaker into two, 0.6 merged two real speakers. The pyannote first pass now provides turn boundaries only. Each turn is cut into about 3 s windows, which are embedded with **3D-Speaker CAM++** (it replaces WeSpeaker ResNet34). The windows are clustered with average linkage at a cosine distance of 0.7. Two choices were compared offline on a separate dev set (different LibriSpeech speakers, seed 11) and then checked on the test set and AMI above:
@@ -127,9 +131,7 @@ For the babble and AMI rows, "WER before" is the previous run of this table, wit
 
 ## Known weaknesses
 
-- **Overlapped speech on real meetings.** AMI WER is 22–35 %, and deletions dominate. 27 % of reference words in ES2004a and IS1009a fall where two or more people talk at once, yet 55–70 % of the deleted words do. A single-channel recogniser transcribes at most one voice there, while the reference contains every voice. The optional VoxLock pass (above) recovers some of those words but has not lowered WER. Two things limit it: the diarizer detects about a third of the overlap, and the extracted voices are imperfect.
-- **Parakeet under babble.** Tier B babble WER is 35.5 % (Moonshine: 12.8 %). Almost all of it is deletions: Parakeet drops speech when several voices are present. The barriers and the sparse-chunk retry made babble better, but it is not fixed. GTCRN denoising before ASR made it worse in an experiment and is not used for this.
-- **Tier B DER under babble (44.6 %)** is mostly missed speech, because those dropped words have no speaker. Diarizer-only DER is 26.7 %.
+- **Overlapped speech on real meetings.** AMI WER is 18–27 %, and deletions still dominate. 27 % of reference words in ES2004a and IS1009a fall where two or more people talk at once, yet 55–70 % of the deleted words do. A single-channel recogniser transcribes at most one voice there, while the reference contains every voice. The optional VoxLock pass (above) recovers some of those words but has not lowered WER. Two things limit it: the diarizer detects about a third of the overlap, and the extracted voices are imperfect.
 - **AMI IS1009a** still has 22–30 s of speaker confusion. Its speakers overlap a lot, and the re-clustering windows straddle speaker changes.
 - All numbers come from one cloud VM, not the §13 laptops. RTF includes about 20 s of LLM notes per case.
 

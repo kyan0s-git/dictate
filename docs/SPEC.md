@@ -246,6 +246,7 @@ Benchmark on our own suite (§13) before freezing defaults. Starting choices:
 
 Notes:
 - **Licence check required** before shipping Parakeet v3: community ONNX mirrors say CC-BY-4.0, but NVIDIA's model card references the NVIDIA Open Model License. Legal review MUST confirm redistribution terms (Appendix A).
+- *As implemented (v0.1):* on tiers B and C, Moonshine base is installed next to Parakeet and re-decodes chunks Parakeet returns fewer than 2.5 words per second of speech for; the result with clearly more words wins. Parakeet drops speech under background talkers and crosstalk, Moonshine does not, and together they beat either alone (`docs/BENCHMARKS.md`).
 - Live captions are labelled as a draft in the UI. The final transcript replaces them and the UI animates the change only where text differs.
 - **Custom vocabulary:** per-workspace term lists (course terms, product names, people). Used as (a) Whisper initial prompt / contextual biasing where the engine supports it, (b) a post-ASR fuzzy-match correction pass (phonetic + edit distance, only when the candidate is low-confidence), and (c) the LLM notes prompt. Terms can be imported from slides/syllabus text.
 - **Hallucination guards** (Whisper-class models): drop segments with no VAD speech, compression-ratio > 2.4, avg log-prob < −1.0, or repeated n-grams; re-decode those segments with temperature fallback.
