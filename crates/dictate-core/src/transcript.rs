@@ -134,6 +134,35 @@ pub struct SpeakerRoles {
     pub teacher: u32,
     #[serde(default)]
     pub classmates: Vec<u32>,
+    /// The user chose the teacher; processing keeps these roles.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub user_set: bool,
+}
+
+/// A classmate's stretch of talk (their consecutive segments) at least this
+/// long is a contribution (a presentation, an answer, a discussion), not
+/// side talk.
+pub const SIDE_TALK_MAX_MS: u64 = 10_000;
+/// Segments of the same classmate this close together are one stretch.
+const SIDE_TALK_GAP_MS: u64 = 1_500;
+/// A remark this much of which is over the teacher's speech is said to a
+/// neighbour, not to the class.
+const OVER_TEACHER_SHARE: f64 = 0.3;
+/// A remark this soon after the teacher asks something is an answer.
+const ANSWER_WITHIN_MS: u64 = 3_000;
+const QUESTION_WORDS: &[&str] = &[
+    "what", "why", "how", "when", "where", "who", "which", "can", "could", "would", "should", "is",
+    "are", "do", "does", "did", "will",
+];
+
+fn is_question(text: &str) -> bool {
+    let first = text
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
+    text.contains('?') || QUESTION_WORDS.contains(&first.as_str())
 }
 
 impl SpeakerRoles {
@@ -152,5 +181,124 @@ impl SpeakerRoles {
 
     pub fn is_classmate(&self, label: u32) -> bool {
         self.classmates.contains(&label)
+    }
+
+    /// Ids of the segments that are classmates' side talk. A classmate's
+    /// stretch of talk is content when it is long (at least
+    /// [`SIDE_TALK_MAX_MS`]: presenting, answering at length, discussing),
+    /// or when it is said in the teacher's pause and is a question or an
+    /// answer to the teacher's question. Other stretches — short remarks,
+    /// and anything said over the teacher — are side talk.
+    pub fn side_talk(&self, segments: &[Segment]) -> Vec<u32> {
+        let teacher: Vec<&Segment> = segments
+            .iter()
+            .filter(|s| s.speaker.is_some_and(|x| x.0 == self.teacher))
+            .collect();
+        // Group each classmate's consecutive segments into stretches.
+        let mut order: Vec<&Segment> = segments.iter().collect();
+        order.sort_by_key(|s| s.start_ms);
+        let mut stretches: Vec<Vec<&Segment>> = Vec::new();
+        let mut open: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+        for s in order {
+            let Some(sp) = s.speaker.map(|x| x.0).filter(|x| self.is_classmate(*x)) else {
+                continue;
+            };
+            match open.get(&sp).copied() {
+                Some(i)
+                    if stretches[i]
+                        .last()
+                        .is_some_and(|l| s.start_ms <= l.end_ms + SIDE_TALK_GAP_MS) =>
+                {
+                    stretches[i].push(s)
+                }
+                _ => {
+                    open.insert(sp, stretches.len());
+                    stretches.push(vec![s]);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for st in stretches {
+            let talk: u64 = st.iter().map(|s| s.end_ms.saturating_sub(s.start_ms)).sum();
+            if talk >= SIDE_TALK_MAX_MS {
+                continue;
+            }
+            let over: u64 = st
+                .iter()
+                .map(|s| {
+                    teacher
+                        .iter()
+                        .map(|t| {
+                            t.end_ms
+                                .min(s.end_ms)
+                                .saturating_sub(t.start_ms.max(s.start_ms))
+                        })
+                        .sum::<u64>()
+                })
+                .sum();
+            let in_pause = (over as f64) < OVER_TEACHER_SHARE * talk.max(1) as f64;
+            let start = st.first().map_or(0, |s| s.start_ms);
+            let answers = teacher
+                .iter()
+                .filter(|t| t.end_ms <= start + 500)
+                .max_by_key(|t| t.end_ms)
+                .is_some_and(|t| t.end_ms + ANSWER_WITHIN_MS >= start && is_question(&t.text()));
+            let asks = st.iter().any(|s| is_question(&s.text()));
+            if in_pause && (asks || answers) {
+                continue;
+            }
+            out.extend(st.iter().map(|s| s.id));
+        }
+        out.sort_unstable();
+        out
+    }
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::*;
+
+    fn seg(id: u32, sp: u32, a: u64, z: u64, text: &str) -> Segment {
+        Segment {
+            id,
+            speaker: Some(SpeakerId(sp)),
+            start_ms: a,
+            end_ms: z,
+            words: text
+                .split_whitespace()
+                .map(|t| Word {
+                    text: t.into(),
+                    start_ms: a,
+                    end_ms: z,
+                    confidence: 1.0,
+                    speaker: Some(SpeakerId(sp)),
+                    overlap: false,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn short_remarks_are_side_talk_questions_and_presentations_are_not() {
+        let roles = SpeakerRoles {
+            teacher: 0,
+            classmates: vec![1, 2],
+            user_set: false,
+        };
+        assert!(roles.side_talk(&[]).is_empty());
+        let segs = [
+            seg(0, 0, 0, 20_000, "Today we look at enzymes."),
+            seg(1, 1, 5_000, 7_000, "did you bring the charger"), // over the teacher
+            seg(2, 1, 21_000, 23_000, "lol same"),                // pause, not a question
+            seg(3, 2, 24_000, 25_000, "Wait, page six?"),         // pause, question
+            seg(4, 0, 26_000, 30_000, "Yes. Who knows what a catalyst is?"),
+            seg(5, 1, 31_000, 32_500, "Something that speeds it up"), // answer
+            // Classmate 2 presents: 3 segments, 14 s with short gaps.
+            seg(6, 2, 50_000, 55_000, "Our group measured"),
+            seg(7, 2, 55_800, 60_000, "the reaction rate"),
+            seg(8, 2, 61_000, 64_000, "at three temperatures."),
+            seg(9, 0, 64_500, 80_000, "Good, thank you."),
+        ];
+        assert_eq!(roles.side_talk(&segs), vec![1, 2]);
     }
 }

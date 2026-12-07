@@ -29,6 +29,10 @@ Cases:
   classroom-near-weak   the same room recorded weakly
   lecture-far           teacher far, no classmates, normal level
   lecture-far-weak      teacher far, no classmates, weak
+  classroom-walking     the teacher walks over to the laptop for the middle
+                        third: dry and as loud as the classmates there
+  classroom-group       group work: one classmate at the table talks more
+                        than the teacher
 """
 import io, json, random, sys
 from pathlib import Path
@@ -102,8 +106,10 @@ def lowpass_noise(rng, n, alpha=0.97):
     return y
 
 
-def build(nprng, rng, clean, teacher_key, classmates, max_sec, with_classmates):
-    """Returns (audio, all_items, turns) where items are (start_s, speaker, text)."""
+def build(nprng, rng, clean, teacher_key, classmates, max_sec, with_classmates, walk=False):
+    """Returns (audio, all_items, turns) where items are (start_s, speaker, text).
+    With `walk`, the teacher's utterances in the middle third are spoken
+    next to the microphone (dry, classmates' level)."""
     # Teacher: one chapter read as a lecture, 0.5-1.2 s pauses.
     t_parts, items, turns, pos = [], [], [], 0
     pauses = []
@@ -121,6 +127,10 @@ def build(nprng, rng, clean, teacher_key, classmates, max_sec, with_classmates):
         t_parts.append(np.zeros(gap))
         pos += gap
     teacher = np.concatenate(t_parts)
+    # Which samples the teacher speaks near the laptop (middle third).
+    near_mask = np.zeros(len(teacher), dtype=bool)
+    if walk:
+        near_mask[len(teacher) // 3 : 2 * len(teacher) // 3] = True
     # Make room for side talk in some pauses: widen them by the utterance.
     side = []
     if with_classmates:
@@ -143,11 +153,16 @@ def build(nprng, rng, clean, teacher_key, classmates, max_sec, with_classmates):
     shift_events = sorted([(p[0], len(p[3]) + int(0.3 * SR)) for p in placed if p[4]], key=lambda x: -x[0])
     for at, extra in shift_events:
         teacher = np.concatenate([teacher[:at], np.zeros(extra), teacher[at:]])
+        near_mask = np.concatenate([near_mask[:at], np.zeros(extra, dtype=bool), near_mask[at:]])
         items = [(t + (extra / SR if t * SR >= at else 0), s, x) for t, s, x in items]
         turns = [(a + (extra if a >= at else 0), b + (extra if a >= at else 0), s) for a, b, s in turns]
         placed = [(q[0] + (extra if q[0] > at else 0),) + q[1:] for q in placed]
-    room = convolve(teacher, room_ir(nprng))
+    room = convolve(np.where(near_mask, 0.0, teacher), room_ir(nprng))
     room = set_level(room, -30.0) if np.any(room) else room
+    if near_mask.any():
+        # Near the laptop: little reverberation, at the classmates' level.
+        close = convolve(np.where(near_mask, teacher, 0.0), room_ir(nprng, rt60=0.4, drr_db=8.0))
+        room = room + set_level(close, -22.0)
     near = np.zeros(len(room) + 6 * SR)
     for at, spk, row, a, in_pause in placed:
         at = at + (int(0.15 * SR) if in_pause else 0)
@@ -211,6 +226,16 @@ def main():
     note = f"teacher {keys[1][0]} far (reverb), alone"
     save("lecture-far", a, items, turns, note, False)
     save("lecture-far-weak", a, items, turns, note + ", recorded 22 dB weaker", True)
+    # Added later; generated last so the cases above stay the same.
+    a, items, turns = build(nprng, rng, clean, keys[0], mates, 240, True, walk=True)
+    note = f"teacher {keys[0][0]} walks to the laptop for the middle third, classmates {[m[0] for m in mates]} near"
+    save("classroom-walking", a, items, turns, note, False)
+    chatty = sorted(s for s, rows in short.items() if len(rows) >= 20 and s not in {m[0] for m in mates})
+    talker = rng.choice(chatty)
+    group = [(talker, rng.sample(short[talker], 20)), mates[1]]
+    a, items, turns = build(nprng, rng, clean, keys[1], group, 60, True)
+    note = f"group work: teacher {keys[1][0]} far, classmate {talker} talks more than the teacher, {mates[1][0]} near"
+    save("classroom-group", a, items, turns, note, False)
     manifest_path.write_text(json.dumps(manifest, indent=2))
 
 

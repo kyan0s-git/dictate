@@ -50,6 +50,12 @@ impl Default for DiarizeOptions {
 pub trait Diarizer: Send {
     fn id(&self) -> &str;
     fn diarize(&mut self, pcm: &[f32], opts: &DiarizeOptions) -> Result<Vec<SpeakerTurn>>;
+    /// The speaker-embedding model the diarizer uses, if it exposes one
+    /// (for checks after diarization, such as finding classmates inside a
+    /// teacher's turns).
+    fn embedder(&mut self) -> Option<&mut dyn Embedder> {
+        None
+    }
 }
 
 /// Speaker embedding extractor (used by clustering, online diarization and

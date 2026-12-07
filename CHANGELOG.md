@@ -12,18 +12,24 @@ All notable changes to Dictate. Generated from conventional commits by scripts/b
   - A lecture recorded 22 dB too quietly went from 18.6 % to 8.0 % WER.
 - **Teacher vs classmates.**
   - With the Lecture template, the teacher and the classmates near the computer are told apart and named "Teacher" / "Classmate N" (renaming still works).
-  - A far-away teacher split into two speakers is merged back.
-  - Classmates' remarks are dimmed in the transcript and kept out of the lecture notes unless they are questions.
+  - A far-away teacher split into two speakers is merged back. The merge now compares voices, not loudness, so a teacher who walks over to the class is no longer mistaken for a classmate (or a classmate for the teacher).
+  - Classmates the speaker detection lumps in with the teacher are now found: each teacher turn is scanned for stretches that are louder than the teacher and sound like a different voice. In the synthetic classrooms the share of classmate speech kept out of the teacher's words went from 71 % to 88–100 %.
+  - Side talk vs contributions: a classmate's short remark is dimmed and left out of the notes. A question, an answer to the teacher's question, or anything 10 s or longer (a presentation, a long answer) is kept as content.
+  - **Teacher selector.** If the wrong person is picked as the teacher (for example in group work, where a student near the laptop talks most), choose the right one on the session page; names, dimming and notes follow.
 - **Pause and resume.** The recorder has explicit Pause and Resume buttons next to Start and Stop, plus one in the sidebar while recording. The paused state is shown at once, and the meters and clock dim.
 - The eval has classroom cases (far teacher, near classmates, weak variants) with teacher and role metrics.
 
 ### Fixes
 
+- Pausing now ends the live caption in progress instead of leaving it hanging until speech resumes.
+- Removed unused dependencies.
 - Deleting a session also deletes its per-session settings (note template choice, speaker roles).
 
 ### Known limitations
 
-- Teacher/classmate labelling is measured on synthetic classrooms only. A classmate the speaker detection does not separate is labelled as the teacher.
+- Teacher/classmate labelling is measured on synthetic classrooms only.
+- In group work, the student nearest the laptop usually talks most and is picked as the teacher. Nothing is lost (long stretches stay in the notes), and the Teacher selector fixes the labels.
+- A classmate speaking at the teacher's level (not nearer the laptop) is not caught inside the teacher's turns.
 - Everything in 0.1.0's list still applies.
 
 ## 0.1.0 (2026-12-07)

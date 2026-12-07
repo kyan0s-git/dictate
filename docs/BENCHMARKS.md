@@ -134,7 +134,19 @@ The lecture template is used. Metrics:
 
 - **Levelling** (`dsp::speech_gain`) does most of the work for the lone far teacher. 22 dB too quiet, WER was 18.6 % against 6.9 % at a normal level. Levelling brought it to 8.0 %, with the normal-level copy at 5.8 %. A +2 dB nudge to an already-healthy recording changed the babble case from 10.0 to 16.4 % in a trial run. Recordings less than 3 dB short of −20 dBFS are therefore left alone.
 - **A split teacher.** At −50 dBFS, the diarizer split the teacher into two clusters at the same level, both talking in long turns (7.5 and 6.8 s): DER was 45 %. A cluster within 3 dB of the teacher's level whose turns (merged across gaps under 1.5 s) average at least 5 s is merged back, which brought DER to 10.7 %.
-- **Classmates.** The diarizer finds one of the two classmates, at 6–7 dB above the teacher, in 2.8 s turns. The other classmate's remarks fall inside the teacher's cluster, which is the 29 % of classmate time not rejected. Leaving classmates out of the teacher's words takes teacher WER from 17.6 to 14.6 % (22.3 to 19.6 % weak).
+- **Classmates.** The diarizer finds one of the two classmates, at 6–7 dB above the teacher, in 2.8 s turns. The other classmate's remarks fell inside the teacher's cluster: 29 % of classmate time was not rejected. Leaving classmates out of the teacher's words takes teacher WER from 17.6 to 14.6 % (22.3 to 19.6 % weak).
+- **Classmates inside teacher turns** (`roles::find_classmates`). Each teacher turn is scanned in 1.5 s windows (0.5 s hop, plus one aligned to the turn's end). A window is a candidate if it is at least 4 dB above the teacher's median level and its CAM++ embedding is at least 0.5 (cosine) from the teacher's voice, or nearer a known classmate. A run of candidates is accepted if its mean distance is at least 0.6 and its mean level at least 5 dB over the teacher, or it is nearer a classmate than the teacher. It joins a classmate within 0.6 or becomes a new one. Tuned on six dev classrooms (seeds 3–17; two that share a speaker with the test set were only used for checks). Result: classmates rejected 71 → 88 % (near) and 71 → 93 % (near-weak), teacher WER 14.6 → 14.1 and 19.6 → 19.4, teacher time 94 → 92 % and 91 → 90 %. No case without classmates gained one: the four lectures, the 2-speaker meeting and babble kept their WER and DER exactly.
+- **A teacher split in two is merged by voice, not level.** The first rule (within 3 dB of the teacher) merged classmates into the teacher when the teacher walked near the laptop. The merge now needs the clusters' voice centroids within 0.5 (the split teacher measured 0.46, every other pair 0.52–0.98) and turns averaging at least 5 s. lecture-far-weak still merges (DER 10.7 %).
+
+Two more scenarios (`make_classroom.py`, appended so the original four are byte-identical):
+
+| Case | WER | DER | teacher WER (teacher's words) | teacher time | classmates rejected |
+|---|---|---|---|---|---|
+| classroom-walking: the teacher's middle third is near the laptop (RT60 0.4 s, −22 dBFS) | 20.3 | 12.1 | 12.8 | 96.4 % | 100 % |
+| classroom-group: one student near the laptop talks about twice as much as the teacher | 61.7 | 36.1 | (wrong teacher) | 36.4 % | 10.4 % |
+
+- *Walking:* the teacher stays one speaker and the near stretch is not taken for a classmate.
+- *Group work:* talk time picks the student as the teacher, here and in all five dev group rooms. A reverberation cue (modulation depth: the far teacher is more reverberant) fixed only one of four dev rooms and was not shipped. Content is not lost: side talk is only a short remark (under 10 s) that is not a question or an answer, so the long stretches of both stay in the notes. The session page has a Teacher selector to correct the roles; the notes are regenerated.
 - In the weak classroom, the microphone's self-noise is raised with the speech, so its signal-to-noise ratio stays 5 dB worse than the normal-level copy, and WER stays higher.
 - These are synthetic rooms. Real classrooms (several metres, HVAC, students farther away than the laptop) are not measured yet.
 
@@ -171,7 +183,7 @@ The lecture template is used. Metrics:
 
 - **Overlapped speech on real meetings.** AMI WER is 18–27 %, and deletions still dominate. 27 % of reference words in ES2004a and IS1009a fall where two or more people talk at once, yet 55–70 % of the deleted words do. A single-channel recogniser transcribes at most one voice there, while the reference contains every voice. The optional VoxLock pass (above) recovers some of those words but has not lowered WER. Two things limit it: the diarizer detects about a third of the overlap, and the extracted voices are imperfect.
 - **AMI IS1009a** still has 22–30 s of speaker confusion. Its speakers overlap a lot, and the re-clustering windows straddle speaker changes.
-- **Classmates inside the teacher's cluster.** When a classmate's voice is not separated by the diarizer, their remarks are labelled as the teacher (29 % of classmate time in the synthetic classrooms).
+- **Classmates.** 7–12 % of classmate time in the synthetic classrooms is still labelled as the teacher: remarks under about 1 s, and remarks at the teacher's level. In group work the teacher is guessed wrong (see above). All of this is synthetic.
 - All numbers come from one cloud VM, not the §13 laptops. RTF includes about 20 s of LLM notes per case.
 
 ## To do

@@ -1335,9 +1335,7 @@ name = "dictate-core"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
  "thiserror 2.0.21",
- "time",
  "uuid",
 ]
 
@@ -1425,7 +1423,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "time",
- "tracing",
  "uuid",
  "zstd 0.13.6",
 ]

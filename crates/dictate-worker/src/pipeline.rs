@@ -536,15 +536,35 @@ fn run_stages(
             words = asr_cp.words.first().cloned().unwrap_or_default();
             let mut turns = diar.turns.clone();
             // Lectures: tell the teacher from classmates near the computer.
-            let roles = if template_id == "lecture" {
-                crate::roles::lecture_roles(&turns, &audio[0])
-            } else {
+            // Roles the user chose are kept as they are.
+            let user_roles = store.speaker_roles(id)?.filter(|r| r.user_set);
+            let mut roles = if template_id != "lecture" {
                 None
+            } else if let Some(r) = user_roles {
+                Some((r, Vec::new()))
+            } else {
+                let emb = engines.diarizer.as_mut().and_then(|d| d.embedder());
+                crate::roles::lecture_roles(&turns, &audio[0], emb).unwrap_or_else(|e| {
+                    tracing::warn!(code = %e.code(), "lecture roles failed");
+                    None
+                })
             };
-            if let Some((r, merge)) = &roles {
+            if let Some((r, merge)) = &mut roles {
                 for t in &mut turns {
                     if merge.contains(&t.speaker.0) {
                         t.speaker = SpeakerId(r.teacher);
+                    }
+                }
+                // Classmates the diarizer left inside the teacher's turns.
+                if let Some(emb) = engines
+                    .diarizer
+                    .as_mut()
+                    .filter(|_| !r.user_set)
+                    .and_then(|d| d.embedder())
+                {
+                    match crate::roles::find_classmates(&mut turns, r, &audio[0], emb) {
+                        Ok(n) => tracing::info!(n, "classmate remarks found in teacher turns"),
+                        Err(e) => tracing::warn!(code = %e.code(), "classmate search failed"),
                     }
                 }
             }
@@ -599,19 +619,17 @@ fn run_stages(
             }),
             None => "Unknown".into(),
         };
-        // Lecture notes follow the teacher. Classmates' side talk near the
-        // computer is left out; their questions (to the teacher) are kept.
-        let roles = store
+        // Lecture notes leave out classmates' side talk; their questions,
+        // answers and longer contributions (a presentation) stay in.
+        let side: Vec<u32> = store
             .speaker_roles(id)?
-            .filter(|_| template.id == "lecture");
+            .filter(|_| template.id == "lecture")
+            .map(|r| r.side_talk(&doc.segments))
+            .unwrap_or_default();
         let segments: Vec<_> = doc
             .segments
             .iter()
-            .filter(|s| {
-                roles.as_ref().is_none_or(|r| {
-                    !s.speaker.is_some_and(|x| r.is_classmate(x.0)) || s.text().contains('?')
-                })
-            })
+            .filter(|s| !side.contains(&s.id))
             .cloned()
             .collect();
         if segments.len() < doc.segments.len() {
@@ -713,6 +731,10 @@ pub fn mark_failed(store: &mut Store, id: SessionId, err: &DictateError) {
 }
 
 pub fn reset_stages(store: &Store, id: SessionId, from: &str) -> Result<()> {
+    // New speaker labels: roles chosen for the old ones no longer apply.
+    if from == "diarize" {
+        store.set_speaker_roles(id, None)?;
+    }
     let mut on = false;
     for s in STAGES {
         if *s == from {

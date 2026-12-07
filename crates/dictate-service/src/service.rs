@@ -29,6 +29,9 @@ pub struct SessionDetail {
     pub template: Option<String>,
     /// Lecture recordings: which speaker is the teacher, which are classmates.
     pub roles: Option<dictate_core::SpeakerRoles>,
+    /// Lecture recordings: ids of the segments that are classmates' side
+    /// talk (shown dimmed, left out of the notes).
+    pub side_talk: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -163,6 +166,11 @@ impl Service {
             Some((k, d)) => (Some(k), Some(d)),
             None => (None, None),
         };
+        let roles = store.speaker_roles(id)?;
+        let side_talk = match (&roles, &transcript) {
+            (Some(r), Some(t)) => r.side_talk(&t.segments),
+            _ => Vec::new(),
+        };
         Ok(SessionDetail {
             session,
             transcript_kind,
@@ -172,8 +180,41 @@ impl Service {
             jobs: store.jobs(id)?,
             markers: store.markers(id)?,
             template: store.setting(&format!("template:{id}"))?,
-            roles: store.speaker_roles(id)?,
+            roles,
+            side_talk,
         })
+    }
+
+    /// The user says `label` is the teacher (a lecture whose roles were
+    /// guessed wrong, or a recording that had none): every other speaker in
+    /// the transcript becomes a classmate, and later processing keeps this.
+    /// The caller regenerates the notes.
+    pub fn set_teacher(&self, id: SessionId, label: u32) -> Result<()> {
+        let store = self.store()?;
+        let mut labels: Vec<u32> = store
+            .latest_transcript(id)?
+            .map(|(_, d)| {
+                d.segments
+                    .iter()
+                    .filter_map(|s| s.speaker.map(|x| x.0))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(r) = store.speaker_roles(id)? {
+            labels.push(r.teacher);
+            labels.extend(r.classmates);
+        }
+        labels.sort_unstable();
+        labels.dedup();
+        if !labels.contains(&label) {
+            return Err(DictateError::NotFound(format!("speaker {label}")));
+        }
+        let roles = dictate_core::SpeakerRoles {
+            teacher: label,
+            classmates: labels.into_iter().filter(|&l| l != label).collect(),
+            user_set: true,
+        };
+        store.set_speaker_roles(id, Some(&roles))
     }
 
     /// Decrypted session audio for playback: 16 kHz mono i16 (channels mixed).
@@ -291,6 +332,58 @@ mod tests {
         assert!(wav.len() > 90_000);
         svc.delete_session(id)?;
         assert!(paths.session_files(id).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn the_user_can_set_the_teacher_and_side_talk_follows() -> Result<()> {
+        use dictate_core::transcript::{Segment, TranscriptDoc, Word};
+        use dictate_core::{SpeakerId, SpeakerRoles, TranscriptKind};
+        let d = tempfile::tempdir()?;
+        let svc = Service::open(AppPaths::new(d.path()), Key::generate())?;
+        let id = {
+            let st = svc.store()?;
+            let ws = st.ensure_default_workspace()?;
+            st.create_session(&ws.id, "Seminar", SessionSource::Import)?
+                .id
+        };
+        let seg = |id: u32, sp: u32, a: u64, z: u64, text: &str| Segment {
+            id,
+            speaker: Some(SpeakerId(sp)),
+            start_ms: a,
+            end_ms: z,
+            words: vec![Word::new(text, a, z, 1.0)],
+        };
+        let doc = TranscriptDoc {
+            language: None,
+            model_ids: vec![],
+            segments: vec![
+                seg(0, 0, 0, 30_000, "Lecture."),
+                seg(1, 1, 10_000, 12_000, "psst"),
+                seg(2, 2, 31_000, 33_000, "hm"),
+            ],
+            gaps: vec![],
+        };
+        svc.store()?
+            .save_transcript(id, TranscriptKind::Final, &doc)?;
+        // Guessed wrong: speaker 2 taken for the teacher.
+        svc.store()?.set_speaker_roles(
+            id,
+            Some(&SpeakerRoles {
+                teacher: 2,
+                classmates: vec![0, 1],
+                user_set: false,
+            }),
+        )?;
+        svc.set_teacher(id, 0)?;
+        let det = svc.detail(id)?;
+        let r = det.roles.unwrap_or_default();
+        assert_eq!((r.teacher, r.classmates, r.user_set), (0, vec![1, 2], true));
+        assert_eq!(det.speakers[0], (0, "Teacher".to_string()));
+        // "psst" over the teacher is side talk; "hm" in a pause is not a
+        // question or an answer either.
+        assert_eq!(det.side_talk, vec![1, 2]);
+        assert!(svc.set_teacher(id, 9).is_err());
         Ok(())
     }
 }

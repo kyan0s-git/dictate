@@ -17,6 +17,9 @@ use std::thread::JoinHandle;
 pub struct LiveMsg {
     pub gap_ms: u64,
     pub pcm: Vec<f32>,
+    /// Finish the utterance in progress before this block (recording was
+    /// paused), so words from before and after a pause are not joined.
+    pub flush: bool,
 }
 
 pub struct LiveCaptions {
@@ -107,6 +110,12 @@ where
         }
     };
     while let Ok(msg) = rx.recv() {
+        if msg.flush {
+            match lt.flush(engine.as_mut()) {
+                Ok(c) => emit(c, &mut finals),
+                Err(e) => tracing::warn!(code = %e.code(), "live caption decode failed"),
+            }
+        }
         if msg.gap_ms > 0 {
             lt.skip_ms(msg.gap_ms);
         }
@@ -156,8 +165,12 @@ mod tests {
                         }
                     })
                     .collect();
-                tx.send(LiveMsg { gap_ms: 0, pcm })
-                    .map_err(|_| dictate_core::DictateError::Internal("send".into()))?;
+                tx.send(LiveMsg {
+                    gap_ms: 0,
+                    pcm,
+                    flush: false,
+                })
+                .map_err(|_| dictate_core::DictateError::Internal("send".into()))?;
             }
         }
         drop(tx);
@@ -165,6 +178,33 @@ mod tests {
         assert!(doc.segments.len() >= 2, "{:?}", doc.segments.len());
         let caps = got.lock().map(|v| v.len()).unwrap_or(0);
         assert!(caps >= 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_pause_ends_the_caption_in_progress() -> dictate_core::Result<()> {
+        let live = LiveCaptions::spawn(
+            || Ok(Box::new(ScriptedEngine::words_per_second(3.0)) as Box<dyn AsrEngine>),
+            DecodeOptions::default(),
+            |_| {},
+        );
+        let tx = live
+            .sender()
+            .ok_or_else(|| dictate_core::DictateError::Internal("tx".into()))?;
+        let speech =
+            |_: usize| -> Vec<f32> { (0..1600).map(|i| ((i as f32) * 0.07).sin() * 0.3).collect() };
+        // 2 s of speech, pause, 2 s of speech: no silence in between.
+        for k in 0..40 {
+            tx.send(LiveMsg {
+                gap_ms: 0,
+                pcm: speech(k),
+                flush: k == 20,
+            })
+            .map_err(|_| dictate_core::DictateError::Internal("send".into()))?;
+        }
+        drop(tx);
+        let doc = live.finish("scripted");
+        assert_eq!(doc.segments.len(), 2, "{:?}", doc.segments);
         Ok(())
     }
 }

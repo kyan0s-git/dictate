@@ -2,7 +2,7 @@
   import { onDestroy, onMount, tick } from "svelte";
   import { ask, save } from "@tauri-apps/plugin-dialog";
   import { app } from "../lib/app.svelte";
-  import { api, clock, errText, isClassmate, speakerName, STATE_LABEL, type ExportFormat, type SessionDetail } from "../lib/api";
+  import { api, clock, errText, isSideTalk, speakerName, STATE_LABEL, type ExportFormat, type SessionDetail } from "../lib/api";
 
   let { id, seekMs }: { id: string; seekMs?: number } = $props();
 
@@ -106,6 +106,19 @@
     if (!name?.trim()) return;
     await api.renameSpeaker(id, label, name.trim());
     await load();
+  }
+
+  const isLecture = $derived(d ? (d.template ?? d.note?.template) === "lecture" : false);
+
+  async function changeTeacher(e: Event) {
+    const label = Number((e.target as HTMLSelectElement).value);
+    try {
+      await api.setTeacher(id, label);
+      await load();
+      app.notify("Regenerating notes…");
+    } catch (err) {
+      app.notify(errText(err), "error");
+    }
   }
 
   async function changeTemplate(e: Event) {
@@ -215,6 +228,15 @@
       {#each speakers as s (s)}
         <button class="chip" onclick={() => renameSpeaker(s)} title="Rename speaker">{speakerName(d, s)} ✎</button>
       {/each}
+      {#if isLecture && speakers.length > 1}
+        <label class="small muted" title="Who is teaching. Everyone else is a classmate: their short side remarks are left out of the notes; questions, answers and longer contributions such as a presentation are kept.">
+          Teacher
+          <select value={d.roles?.teacher ?? ""} onchange={changeTeacher} disabled={busy}>
+            {#if !d.roles}<option value="" disabled>Choose…</option>{/if}
+            {#each speakers as s (s)}<option value={s}>{speakerName(d, s)}</option>{/each}
+          </select>
+        </label>
+      {/if}
       {#if d.markers.length}
         <span class="small muted">· Bookmarks:</span>
         {#each d.markers as [ms, label], i (i)}<button class="chip" onclick={() => { tab = "transcript"; void tick().then(() => seek(ms)); }}>{label} {clock(ms)}</button>{/each}
@@ -268,7 +290,7 @@
     <section class="panel transcript" role="tabpanel">
       {#if d.transcript}
         {#each d.transcript.segments as s (s.id)}
-          <div class="seg" id="seg-{s.id}" class:active={activeSeg === s.id} class:aside={isClassmate(d, s.speaker)} title={isClassmate(d, s.speaker) ? "A classmate near the microphone; left out of the lecture notes unless it's a question" : undefined}>
+          <div class="seg" id="seg-{s.id}" class:active={activeSeg === s.id} class:aside={isSideTalk(d, s.id)} title={isSideTalk(d, s.id) ? "A classmate's side remark: kept in the transcript, left out of the lecture notes" : undefined}>
             <button class="ghost ts small muted" onclick={() => seek(s.start_ms)}>{clock(s.start_ms)}</button>
             <div>
               <strong class="spk">{speakerName(d, s.speaker)}</strong>

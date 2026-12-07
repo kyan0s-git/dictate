@@ -173,6 +173,7 @@ impl Recorder {
         match tx.try_send(LiveMsg {
             gap_ms: self.live_gap_ms,
             pcm: mix,
+            flush: false,
         }) {
             Ok(()) => self.live_gap_ms = 0,
             Err(TrySendError::Full(_)) => {
@@ -216,6 +217,14 @@ impl Recorder {
         self.writer.flush()?;
         for c in &mut self.chans {
             c.buf.clear();
+        }
+        // End the live caption in progress at the pause.
+        if let Some(tx) = &self.live {
+            let _ = tx.try_send(LiveMsg {
+                gap_ms: 0,
+                pcm: Vec::new(),
+                flush: true,
+            });
         }
         svc.store()?.transition(
             self.id,

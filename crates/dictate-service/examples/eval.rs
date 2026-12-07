@@ -47,10 +47,13 @@ struct Args {
     install: Vec<String>,
     /// (capture device, player command) for live recording.
     record: Option<(String, String)>,
+    /// Note template for every case (default: "lecture" for classroom
+    /// cases, the workspace's otherwise).
+    template: Option<String>,
 }
 
 fn arg_err(m: &str) -> DictateError {
-    DictateError::Internal(format!("{m}\nusage: eval --worker DIR --models DIR --sets DIR [--tier A|B|C] [--threads N] [--cases a,b] [--out FILE]"))
+    DictateError::Internal(format!("{m}\nusage: eval --worker DIR --models DIR --sets DIR [--tier A|B|C] [--threads N] [--cases a,b] [--template ID] [--out FILE]"))
 }
 
 fn parse_args() -> Result<Args> {
@@ -89,6 +92,7 @@ fn parse_args() -> Result<Args> {
             .get("cases")
             .map(|c| c.split(',').map(str::to_string).collect()),
         out: m.get("out").map(PathBuf::from),
+        template: m.get("template").cloned(),
         install: m
             .get("install")
             .map(|c| c.split(',').map(str::to_string).collect())
@@ -149,7 +153,10 @@ fn run() -> Result<()> {
             &mut sup,
             &ws,
             name,
-            c["kind"].as_str().unwrap_or_default(),
+            a.template.as_deref().or(match c["kind"].as_str() {
+                Some("classroom") => Some("lecture"),
+                _ => None,
+            }),
             &audio,
             &a.sets,
             secs,
@@ -312,7 +319,7 @@ fn eval_case(
     sup: &mut Supervisor,
     ws: &str,
     name: &str,
-    kind: &str,
+    template: Option<&str>,
     audio: &Path,
     sets: &Path,
     secs: f64,
@@ -332,9 +339,8 @@ fn eval_case(
 
     // Classroom cases are lectures: the lecture template is what a course
     // workspace uses, and it turns on teacher / classmate roles.
-    if kind == "classroom" {
-        svc.store()?
-            .set_setting(&format!("template:{id}"), "lecture")?;
+    if let Some(t) = template {
+        svc.store()?.set_setting(&format!("template:{id}"), t)?;
     }
     let t1 = Instant::now();
     let mut stages: Vec<Value> = Vec::new();
@@ -439,6 +445,11 @@ fn eval_case(
     }
     if let Ok(r) = std::fs::read_to_string(sets.join(format!("{name}.roles.json"))) {
         score_roles(svc, id, name, sets, &r, &doc, &hyp_turns, &mut v)?;
+    }
+    if v.get("roles").is_none() {
+        if let Some(r) = svc.store()?.setting(&format!("roles:{id}"))? {
+            v["roles"] = serde_json::from_str(&r).unwrap_or(Value::Null);
+        }
     }
     svc.delete_session(id)?;
     Ok(v)

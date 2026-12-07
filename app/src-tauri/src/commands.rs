@@ -243,6 +243,14 @@ pub fn rename_speaker(state: State<'_, AppState>, id: String, label: u32, name: 
         .rename_speaker(parse_id(&id)?, label, name.trim())?)
 }
 
+/// Lecture recordings: the user says which speaker is the teacher; the
+/// others become classmates and the notes are regenerated.
+#[tauri::command]
+pub fn set_teacher(state: State<'_, AppState>, id: String, label: u32) -> Cmd<()> {
+    state.svc()?.set_teacher(parse_id(&id)?, label)?;
+    rerun(state, id, "notes".into())
+}
+
 #[tauri::command]
 pub fn list_templates() -> Vec<(String, String)> {
     dictate_llm::Template::builtin_ids()

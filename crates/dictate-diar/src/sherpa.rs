@@ -149,6 +149,10 @@ impl Diarizer for PyannoteDiarizer {
             None => Ok(first),
         }
     }
+
+    fn embedder(&mut self) -> Option<&mut dyn Embedder> {
+        self.recluster.as_mut().map(|(e, _)| e as &mut dyn Embedder)
+    }
 }
 
 pub struct SherpaEmbedder {

@@ -164,11 +164,13 @@ impl LiveTranscriber {
         let mut out = Vec::new();
         if !self.utt.is_empty() {
             let words = engine.transcribe(&leveled(&self.utt), self.utt_start_ms, &self.opts)?;
+            let words = crate::guards::apply(words, &[]);
             if !words.is_empty() {
                 out.push(Caption::Final { words });
             }
             self.utt.clear();
             self.in_speech = false;
+            self.silence_ms = 0;
         }
         Ok(out)
     }

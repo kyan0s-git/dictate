@@ -1070,6 +1070,7 @@ mod tests {
         let roles = SpeakerRoles {
             teacher: 1,
             classmates: vec![3, 0],
+            user_set: false,
         };
         s.set_speaker_roles(sess.id, Some(&roles))?;
         assert_eq!(s.speaker_roles(sess.id)?, Some(roles));
