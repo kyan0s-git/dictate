@@ -9,6 +9,7 @@
 pub mod channel;
 pub mod cluster;
 pub mod online;
+pub mod recluster;
 pub mod vad;
 
 #[cfg(feature = "sherpa")]

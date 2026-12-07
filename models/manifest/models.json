@@ -202,11 +202,12 @@
       ]
     },
     {
-      "id": "wespeaker-en-voxceleb-resnet34-lm",
+      "id": "3dspeaker-campplus-en-voxceleb",
       "version": "1",
       "role": "embedding",
       "kind": "speaker_embedding",
       "license": "Apache-2.0",
+      "cluster_threshold": 0.7,
       "tiers": [
         "A",
         "B",
@@ -215,10 +216,10 @@
       "languages": [],
       "files": [
         {
-          "path": "wespeaker_en_voxceleb_resnet34_LM.onnx",
-          "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx",
-          "sha256": "e9848563da86f263117134dfd7ad63c92355b37de492b55e325400c9d9c39012",
-          "size": 26530550
+          "path": "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
+          "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
+          "sha256": "98daf9bcf1c8abf3db374fec4c27a5eda7c58705bb3f180d057b085a72a88bb5",
+          "size": 29596979
         }
       ]
     },

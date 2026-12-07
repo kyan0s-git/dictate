@@ -10,6 +10,8 @@ repository.workspace = true
 [features]
 default = []
 llama = ["dep:llama-cpp-2"]
+# llama.cpp's Metal backend (Apple Silicon): layers offload to the GPU.
+metal = ["llama", "llama-cpp-2/metal"]
 
 [dependencies]
 dictate-core.workspace = true

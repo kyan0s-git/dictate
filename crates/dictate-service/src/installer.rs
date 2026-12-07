@@ -316,6 +316,7 @@ mod tests {
             kind: "silero".into(),
             license: "MIT".into(),
             attribution: None,
+            cluster_threshold: None,
             tiers: vec![dictate_core::Tier::A],
             languages: vec![],
             files: vec![ModelFile {

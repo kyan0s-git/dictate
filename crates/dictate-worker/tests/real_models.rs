@@ -70,8 +70,12 @@ fn moonshine_vad_and_diarization_on_real_audio() -> Result<()> {
     assert!(words.len() >= 5, "got: {text}");
     assert!(words.windows(2).all(|w| w[0].start_ms <= w[1].start_ms));
 
-    let mut diar =
-        PyannoteDiarizer::new(&dir.join("seg/model.onnx"), &dir.join("emb/emb.onnx"), 2)?;
+    let mut diar = PyannoteDiarizer::new(
+        &dir.join("seg/model.onnx"),
+        &dir.join("emb/emb.onnx"),
+        2,
+        None,
+    )?;
     let turns = diar.diarize(&pcm, &DiarizeOptions::default())?;
     eprintln!("turns: {turns:?}");
     assert!(!turns.is_empty());

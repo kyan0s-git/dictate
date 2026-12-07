@@ -80,13 +80,31 @@ impl AppState {
             .ok_or_else(|| DictateError::Crypto("library is locked".into()))
     }
 
+    /// The probe (run once per launch) plus the final-pass speeds real jobs
+    /// measured on this machine, which the worker stores in the library.
     pub fn profile(&self) -> Result<HardwareProfile> {
-        let mut g = lock(&self.profile)?;
-        if let Some(p) = g.as_ref() {
-            return Ok(p.clone());
+        let mut p = {
+            let mut g = lock(&self.profile)?;
+            match g.as_ref() {
+                Some(p) => p.clone(),
+                None => {
+                    let p = dictate_bench::hardware::probe();
+                    *g = Some(p.clone());
+                    p
+                }
+            }
+        };
+        if let Ok(svc) = self.svc() {
+            let store = svc.store()?;
+            for t in [Tier::A, Tier::B, Tier::C] {
+                let v = store
+                    .setting(&dictate_core::hardware::final_rtf_setting(t))?
+                    .and_then(|v| v.parse::<f32>().ok());
+                if let Some(r) = v {
+                    p.measured_final_rtf.push((t, r));
+                }
+            }
         }
-        let p = dictate_bench::hardware::probe(false);
-        *g = Some(p.clone());
         Ok(p)
     }
 

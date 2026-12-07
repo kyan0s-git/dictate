@@ -73,12 +73,21 @@ impl Vad for SileroVad {
 pub struct PyannoteDiarizer {
     inner: sherpa_onnx::OfflineSpeakerDiarization,
     base: sherpa_onnx::OfflineSpeakerDiarizationConfig,
+    /// Second-stage clustering (embedder, cosine-distance threshold).
+    recluster: Option<(SherpaEmbedder, f32)>,
 }
 
 impl PyannoteDiarizer {
     /// `segmentation`: pyannote segmentation ONNX; `embedding`: speaker
-    /// embedding ONNX (WeSpeaker / 3D-Speaker / NeMo).
-    pub fn new(segmentation: &Path, embedding: &Path, threads: i32) -> Result<Self> {
+    /// embedding ONNX (WeSpeaker / 3D-Speaker / NeMo). With
+    /// `recluster_threshold`, the first pass's turns are re-clustered in
+    /// windows with the same embedding model (see [`crate::recluster`]).
+    pub fn new(
+        segmentation: &Path,
+        embedding: &Path,
+        threads: i32,
+        recluster_threshold: Option<f32>,
+    ) -> Result<Self> {
         let mut cfg = sherpa_onnx::OfflineSpeakerDiarizationConfig::default();
         cfg.segmentation.pyannote.model = Some(path_str(segmentation)?);
         cfg.segmentation.num_threads = threads;
@@ -86,7 +95,15 @@ impl PyannoteDiarizer {
         cfg.embedding.num_threads = threads;
         let inner = sherpa_onnx::OfflineSpeakerDiarization::create(&cfg)
             .ok_or_else(|| DictateError::Model("failed to load diarization models".into()))?;
-        Ok(Self { inner, base: cfg })
+        let recluster = match recluster_threshold {
+            Some(t) => Some((SherpaEmbedder::new(embedding, threads)?, t)),
+            None => None,
+        };
+        Ok(Self {
+            inner,
+            base: cfg,
+            recluster,
+        })
     }
 }
 
@@ -106,7 +123,7 @@ impl Diarizer for PyannoteDiarizer {
             .inner
             .process(pcm)
             .ok_or_else(|| DictateError::Inference("diarization failed".into()))?;
-        Ok(res
+        let first: Vec<SpeakerTurn> = res
             .sort_by_start_time()
             .into_iter()
             .map(|s| SpeakerTurn {
@@ -119,7 +136,13 @@ impl Diarizer for PyannoteDiarizer {
                     1.0
                 },
             })
-            .collect())
+            .collect();
+        match self.recluster.as_mut() {
+            Some((emb, threshold)) => {
+                crate::recluster::recluster(&first, pcm, emb, *threshold, opts.num_speakers)
+            }
+            None => Ok(first),
+        }
     }
 }
 

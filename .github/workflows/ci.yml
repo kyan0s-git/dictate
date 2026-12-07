@@ -96,6 +96,9 @@ jobs:
       - name: LLM host (llama feature, separate build)
         if: runner.os == 'Linux'
         run: cargo clippy -p dictate-llm-host --features llama --locked -- -D warnings
+      - name: LLM host with Metal (Apple Silicon)
+        if: runner.os == 'macOS'
+        run: cargo clippy -p dictate-llm-host --features llama,metal --locked -- -D warnings
 
   frontend:
     runs-on: ubuntu-latest

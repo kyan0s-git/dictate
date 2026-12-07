@@ -27,7 +27,8 @@ const exe = target.includes("windows") ? ".exe" : "";
 
 const SIDECARS = [
   { pkg: "dictate-worker", features: "sherpa" },
-  { pkg: "dictate-llm-host", features: "llama" },
+  // Apple Silicon: llama.cpp with Metal, so the notes LLM runs on the GPU.
+  { pkg: "dictate-llm-host", features: target === "aarch64-apple-darwin" ? "llama,metal" : "llama" },
 ];
 
 const outDir = join(root, "app", "src-tauri", "binaries");

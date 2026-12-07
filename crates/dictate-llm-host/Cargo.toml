@@ -15,6 +15,7 @@ path = "src/main.rs"
 default = []
 # Without this feature the host builds but refuses to load models (CI/tests).
 llama = ["dictate-llm/llama"]
+metal = ["llama", "dictate-llm/metal"]
 
 [dependencies]
 dictate-core.workspace = true

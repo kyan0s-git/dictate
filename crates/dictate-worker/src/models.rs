@@ -30,7 +30,7 @@ pub struct ModelFile {
     pub size: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelEntry {
     pub id: String,
     pub version: String,
@@ -43,6 +43,11 @@ pub struct ModelEntry {
     /// and changes), shown in Settings → About.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attribution: Option<String>,
+    /// Speaker-embedding models: cosine-distance threshold for the
+    /// second-stage clustering (`dictate_diar::recluster`), tuned per model.
+    /// Without one, the first-pass clustering is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_threshold: Option<f32>,
     pub tiers: Vec<Tier>,
     pub languages: Vec<String>,
     pub files: Vec<ModelFile>,
@@ -54,7 +59,7 @@ impl ModelEntry {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
     pub schema: u32,
     pub min_app_version: String,
@@ -174,6 +179,7 @@ mod tests {
             kind: "silero".into(),
             license: "MIT".into(),
             attribution: None,
+            cluster_threshold: None,
             tiers: vec![Tier::A],
             languages: vec![],
             files: vec![ModelFile {

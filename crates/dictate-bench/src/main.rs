@@ -9,7 +9,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let out = match args.get(1).map(String::as_str) {
         Some("probe") => {
-            let p = hardware::probe(false);
+            let p = hardware::probe();
             serde_json::json!({ "profile": p, "tier": format!("{:?}", p.tier()) })
         }
         Some("wer") if args.len() == 4 => match (

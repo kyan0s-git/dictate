@@ -16,7 +16,8 @@ use dictate_audio::opus_store::{
 use dictate_audio::{dsp, spool};
 use dictate_core::transcript::TranscriptDoc;
 use dictate_core::{
-    DictateError, Result, SessionId, SessionState, SpeakerId, TranscriptKind, Transition, Word,
+    DictateError, Result, SessionId, SessionState, SpeakerId, Tier, TranscriptKind, Transition,
+    Word,
 };
 use dictate_crypto::Key;
 use dictate_diar::channel::{spans_to_turns, suppress_bleed, YOU};
@@ -26,6 +27,7 @@ use dictate_llm::{extractive, NoteDoc, Template};
 use dictate_store::{JobStatus, NoteItemRow, Store};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::time::Instant;
 
 /// Diarization runs first so ASR chunks can be cut at speaker changes.
 pub const STAGES: &[&str] = &["diarize", "asr", "align", "notes", "transcode"];
@@ -163,6 +165,26 @@ fn speaker_changes(turns: &[&SpeakerTurn]) -> Vec<Barrier> {
 /// A shorter gap between two diarizer turns is boundary jitter, not a pause.
 const MIN_HARD_GAP_MS: u64 = 100;
 
+/// Store this machine's final-pass speed for `tier` (an average over jobs)
+/// so the app can check the tier against the budget. Short recordings are
+/// skipped: fixed start-up costs dominate them.
+fn record_final_pass(store: &Store, tier: Tier, took: std::time::Duration, duration_ms: i64) {
+    if duration_ms < 60_000 {
+        return;
+    }
+    let rtf = took.as_secs_f32() * 1000.0 / duration_ms as f32;
+    let key = dictate_core::hardware::final_rtf_setting(tier);
+    let old = store
+        .setting(&key)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<f32>().ok());
+    let new = dictate_core::hardware::record_final_rtf(old, rtf);
+    if let Err(e) = store.set_setting(&key, &format!("{new:.4}")) {
+        tracing::warn!(code = %e.code(), "could not record final-pass speed");
+    }
+}
+
 fn job_done(store: &Store, id: SessionId, stage: &str) -> Result<Option<Option<Vec<u8>>>> {
     Ok(store
         .jobs(id)?
@@ -243,13 +265,19 @@ fn run_stages(
         hotwords: vocab_terms.clone(),
     };
 
+    // Final-pass time (diarization + ASR), recorded only when both stages
+    // run start to finish in this call, so resumed jobs do not skew it.
+    let mut final_pass = Some(std::time::Duration::ZERO);
+
     // ---- Diarization ---------------------------------------------------------
     let diar: DiarCheckpoint = match job_done(store, id, "diarize")? {
         Some(Some(cp)) => {
+            final_pass = None;
             sink.stage_done("diarize", true, None);
             dec(&cp)?
         }
         _ => {
+            let t_diar = Instant::now();
             store.upsert_job(id, "diarize", JobStatus::Running, None, None)?;
             sink.progress("diarize", 0, 1);
             let opts = DiarizeOptions::default();
@@ -303,6 +331,7 @@ fn run_stages(
                     }
                 }
             };
+            final_pass = final_pass.map(|d| d + t_diar.elapsed());
             store.upsert_job(id, "diarize", JobStatus::Done, Some(&enc(&cp)?), None)?;
             sink.stage_done("diarize", false, Some(format!("{} turns", cp.turns.len())));
             cp
@@ -334,6 +363,10 @@ fn run_stages(
             if cp.done {
                 cp = AsrCheckpoint::default(); // explicit re-run
             }
+            if cp.channel > 0 || cp.next_chunk > 0 {
+                final_pass = None; // resumed mid-way
+            }
+            let t_asr = Instant::now();
             cp.words.resize(audio.len(), Vec::new());
             store.upsert_job(id, "asr", JobStatus::Running, None, None)?;
             let res = (|| -> Result<()> {
@@ -389,6 +422,10 @@ fn run_stages(
                 return Err(e);
             }
             cp.done = true;
+            final_pass = final_pass.map(|d| d + t_asr.elapsed());
+            if let (Some(d), Some(tier)) = (final_pass, engines.tier) {
+                record_final_pass(store, tier, d, duration_ms);
+            }
             store.upsert_job(id, "asr", JobStatus::Done, Some(&enc(&cp)?), None)?;
             sink.stage_done("asr", false, Some(format!("{} gaps", cp.gaps.len())));
             cp

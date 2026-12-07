@@ -19,6 +19,9 @@ pub struct Engines {
     pub llm: Option<Box<dyn LlmEngine>>,
     /// Human-readable description of what was loaded (for the UI / logs).
     pub summary: Vec<String>,
+    /// The tier whose models were loaded, when they are real ones (not the
+    /// demo engine): final-pass speed is recorded against it.
+    pub tier: Option<Tier>,
 }
 
 pub struct InstalledModel {
@@ -86,6 +89,7 @@ pub fn load(paths: &AppPaths, tier: Tier, threads: usize, demo_mode: bool) -> Re
     {
         if let Some(mut e) = sherpa_engines(&models, tier, threads as i32, &mut summary)? {
             e.llm = load_llm(&models, tier, threads, &mut e.summary);
+            e.tier = Some(tier);
             return Ok(e);
         }
     }
@@ -99,12 +103,21 @@ pub fn load(paths: &AppPaths, tier: Tier, threads: usize, demo_mode: bool) -> Re
             diarizer: None,
             llm,
             summary,
+            tier: None,
         });
     }
     Err(DictateError::Model(
         "no speech recognition model is installed".into(),
     ))
 }
+
+/// Layers to offload to the GPU: all of them on Apple Silicon, where the
+/// LLM host is built with Metal; none elsewhere (CPU-only builds).
+const GPU_LAYERS: u32 = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    999
+} else {
+    0
+};
 
 /// The LLM runs out of process in `dictate-llm-host`, shipped next to the
 /// worker (see `dictate_llm::host` for why it cannot share this process).
@@ -129,7 +142,7 @@ fn load_llm(
             &gguf,
             ctx,
             threads as i32,
-            0,
+            GPU_LAYERS,
         ) {
             Ok(e) => Some((m.entry.id.clone(), e)),
             Err(e) => {
@@ -248,13 +261,31 @@ fn sherpa_engines(
             Box::new(EnergyVad::default())
         }
     };
+    // Prefer an embedding model tuned for second-stage clustering.
+    let emb_m = models
+        .iter()
+        .find(|m| m.entry.role == Role::Embedding && m.entry.cluster_threshold.is_some())
+        .or_else(|| by_role(models, Role::Embedding, tier));
     let diarizer: Option<Box<dyn Diarizer>> = match (
         by_role(models, Role::Segmentation, tier).and_then(|m| m.file(".onnx")),
-        by_role(models, Role::Embedding, tier).and_then(|m| m.file(".onnx")),
+        emb_m.and_then(|m| m.file(".onnx").map(|f| (f, m))),
     ) {
-        (Some(seg), Some(emb)) => {
-            summary.push("diarization: pyannote segmentation + embeddings".into());
-            Some(Box::new(PyannoteDiarizer::new(&seg, &emb, threads)?))
+        (Some(seg), Some((emb, m))) => {
+            summary.push(format!(
+                "diarization: pyannote segmentation + {}{}",
+                m.entry.id,
+                if m.entry.cluster_threshold.is_some() {
+                    " (re-clustered)"
+                } else {
+                    ""
+                }
+            ));
+            Some(Box::new(PyannoteDiarizer::new(
+                &seg,
+                &emb,
+                threads,
+                m.entry.cluster_threshold,
+            )?))
         }
         _ => {
             summary.push("diarization: unavailable (single speaker)".into());
@@ -267,6 +298,7 @@ fn sherpa_engines(
         diarizer,
         llm: None,
         summary: std::mem::take(summary),
+        tier: None,
     }))
 }
 
@@ -291,6 +323,7 @@ mod tests {
                 kind: "moonshine".into(),
                 license: "MIT".into(),
                 attribution: None,
+                cluster_threshold: None,
                 tiers: vec![],
                 languages: vec![],
                 files: vec![
