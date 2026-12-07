@@ -150,12 +150,24 @@ mod tests {
     #[test]
     fn faster_machines_move_up() {
         // 1.5x the reference throughput: B at 0.143 fits the budget.
-        assert_eq!(p(8, 16_000, false, Some(REF_PROBE_RTF / 1.5)).tier(), Tier::B);
+        assert_eq!(
+            p(8, 16_000, false, Some(REF_PROBE_RTF / 1.5)).tier(),
+            Tier::B
+        );
         // Same speed but not enough RAM for B.
-        assert_eq!(p(8, 8_000, false, Some(REF_PROBE_RTF / 1.5)).tier(), Tier::A);
+        assert_eq!(
+            p(8, 8_000, false, Some(REF_PROBE_RTF / 1.5)).tier(),
+            Tier::A
+        );
         // C needs the RAM and a GPU for the LLM (or many cores).
-        assert_eq!(p(10, 32_000, true, Some(REF_PROBE_RTF / 1.5)).tier(), Tier::C);
-        assert_eq!(p(10, 32_000, false, Some(REF_PROBE_RTF / 1.5)).tier(), Tier::B);
+        assert_eq!(
+            p(10, 32_000, true, Some(REF_PROBE_RTF / 1.5)).tier(),
+            Tier::C
+        );
+        assert_eq!(
+            p(10, 32_000, false, Some(REF_PROBE_RTF / 1.5)).tier(),
+            Tier::B
+        );
     }
 
     #[test]
