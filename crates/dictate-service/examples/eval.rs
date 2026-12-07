@@ -149,6 +149,7 @@ fn run() -> Result<()> {
             &mut sup,
             &ws,
             name,
+            c["kind"].as_str().unwrap_or_default(),
             &audio,
             &a.sets,
             secs,
@@ -283,8 +284,19 @@ fn summary(v: &Value) -> String {
         v[k].as_f64()
             .map_or("-".into(), |x| format!("{:.1}%", x * 100.0))
     };
+    let roles = if v.get("teacher_time_labelled").is_some() {
+        format!(
+            "  teacher WER {} (all words {})  teacher time {}  classmates rejected {}",
+            f("teacher_wer"),
+            f("teacher_wer_all"),
+            f("teacher_time_labelled"),
+            f("classmate_time_rejected")
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "WER {}  DER {}  speakers {}/{}  RTF {:.2}  notes: {}",
+        "WER {}  DER {}  speakers {}/{}  RTF {:.2}  notes: {}{roles}",
         f("wer"),
         f("der"),
         v["speakers_found"],
@@ -300,6 +312,7 @@ fn eval_case(
     sup: &mut Supervisor,
     ws: &str,
     name: &str,
+    kind: &str,
     audio: &Path,
     sets: &Path,
     secs: f64,
@@ -317,6 +330,12 @@ fn eval_case(
         t0.elapsed().as_secs_f64()
     };
 
+    // Classroom cases are lectures: the lecture template is what a course
+    // workspace uses, and it turns on teacher / classmate roles.
+    if kind == "classroom" {
+        svc.store()?
+            .set_setting(&format!("template:{id}"), "lecture")?;
+    }
     let t1 = Instant::now();
     let mut stages: Vec<Value> = Vec::new();
     let mut last = Instant::now();
@@ -414,8 +433,103 @@ fn eval_case(
             v["der_diarizer_stats"] = serde_json::to_value(d).unwrap_or(Value::Null);
         }
     }
+    if let Ok(r) = std::fs::read_to_string(sets.join(format!("{name}.roles.json"))) {
+        score_roles(svc, id, name, sets, &r, &doc, &hyp_turns, &mut v)?;
+    }
     svc.delete_session(id)?;
     Ok(v)
+}
+
+/// Classroom cases: how well the teacher is transcribed and told apart
+/// from classmates. `teacher_wer` scores the words the app labelled as the
+/// teacher's against the teacher's reference; `teacher_wer_all` scores
+/// every hypothesis word against it (side talk then counts as insertions).
+/// `teacher_time_labelled` is the share of the teacher's reference speech
+/// (10 ms frames) labelled as the teacher; `classmate_time_rejected` the
+/// share of classmates' speech, where the teacher is silent, not labelled
+/// as the teacher.
+#[allow(clippy::too_many_arguments)]
+fn score_roles(
+    svc: &Service,
+    id: SessionId,
+    name: &str,
+    sets: &Path,
+    roles_json: &str,
+    doc: &dictate_core::transcript::TranscriptDoc,
+    hyp_turns: &[SpeakerTurn],
+    v: &mut Value,
+) -> Result<()> {
+    let roles: Value = serde_json::from_str(roles_json)
+        .map_err(|e| DictateError::Internal(format!("roles: {e}")))?;
+    let ref_teacher = roles["teacher"].as_u64().unwrap_or(0) as u32;
+    let hyp_roles: Option<Value> = svc
+        .store()?
+        .setting(&format!("roles:{id}"))?
+        .and_then(|s| serde_json::from_str(&s).ok());
+    let hyp_teacher = hyp_roles
+        .as_ref()
+        .and_then(|r| r["teacher"].as_u64())
+        .map(|t| t as u32);
+    v["roles"] = hyp_roles.unwrap_or(Value::Null);
+    if let Ok(teacher_ref) = std::fs::read_to_string(sets.join(format!("{name}.teacher.txt"))) {
+        let all: String = doc
+            .segments
+            .iter()
+            .map(|s| s.text())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let s = dictate_bench::wer::score(&teacher_ref, &all);
+        v["teacher_wer_all"] = json!(round4(s.wer()));
+        if let Some(t) = hyp_teacher {
+            let mine: String = doc
+                .segments
+                .iter()
+                .filter(|s| s.speaker.is_some_and(|x| x.0 == t))
+                .map(|s| s.text())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let s = dictate_bench::wer::score(&teacher_ref, &mine);
+            v["teacher_wer"] = json!(round4(s.wer()));
+            v["teacher_wer_stats"] = serde_json::to_value(s).unwrap_or(Value::Null);
+        }
+    }
+    let Ok(t) = std::fs::read_to_string(sets.join(format!("{name}.turns.json"))) else {
+        return Ok(());
+    };
+    let reference: Vec<SpeakerTurn> =
+        serde_json::from_str(&t).map_err(|e| DictateError::Internal(format!("turns: {e}")))?;
+    let frames = reference.iter().map(|t| t.end_ms / 10).max().unwrap_or(0) as usize + 1;
+    let mark = |turns: &mut dyn Iterator<Item = &SpeakerTurn>| {
+        let mut f = vec![false; frames];
+        for t in turns {
+            let (a, z) = (
+                (t.start_ms / 10) as usize,
+                ((t.end_ms / 10) as usize).min(frames),
+            );
+            f[a.min(z)..z].iter_mut().for_each(|x| *x = true);
+        }
+        f
+    };
+    let ref_t = mark(&mut reference.iter().filter(|t| t.speaker.0 == ref_teacher));
+    let ref_c = mark(&mut reference.iter().filter(|t| t.speaker.0 != ref_teacher));
+    let hyp_t = mark(
+        &mut hyp_turns
+            .iter()
+            .filter(|t| hyp_teacher.is_some_and(|h| t.speaker.0 == h)),
+    );
+    let share = |want: &[bool], cond: &dyn Fn(usize) -> bool| {
+        let n = want.iter().filter(|x| **x).count();
+        let k = (0..frames).filter(|&i| want[i] && cond(i)).count();
+        if n == 0 {
+            Value::Null
+        } else {
+            json!(round4(k as f64 / n as f64))
+        }
+    };
+    v["teacher_time_labelled"] = share(&ref_t, &|i| hyp_t[i]);
+    let classmate_only: Vec<bool> = (0..frames).map(|i| ref_c[i] && !ref_t[i]).collect();
+    v["classmate_time_rejected"] = share(&classmate_only, &|i| !hyp_t[i]);
+    Ok(())
 }
 
 /// Mirrors the worker's private `DiarCheckpoint` (postcard is positional).
