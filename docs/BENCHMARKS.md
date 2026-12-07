@@ -98,6 +98,15 @@ Setup: release build, 4 threads, the 4-vCPU VM above. WER and DER are in %. "DER
 | ami-IS1009a | — | 35.9 | 40.8 | 30.6 | 24.5 | — → 22.2 | 4 / 4 | 0.28 |
 | ami-TS3003a | — | 22.0 | 20.6 | 16.0 | 11.8 | — → 3.5 | 4 / 1 | 0.29 |
 
+### Recorded live instead of imported (tier B)
+
+`record-linux.sh` played two cases in real time into a PulseAudio null sink. The app's capture loop recorded the sink's monitor through cpal → ALSA → PulseAudio, then the normal finalisation ran. This path (spool, resampling, live captions) is the one a real recording takes. No microphone or sound card was involved.
+
+| Case | WER recorded / imported | DER recorded / imported | speakers |
+|---|---|---|---|
+| meeting-2spk | 2.3 / 1.8 | 8.5 / 7.7 | 2 / 2 |
+| meeting-4spk | 3.4 / 3.4 | 9.1 / 8.1 | 4 / 4 |
+
 ## What changed and why
 
 - **Diarization: second-stage re-clustering** (`crates/dictate-diar/src/recluster.rs`). Sherpa's clustering has one global threshold, and on the dev meetings it was a knife edge: 0.5 split one speaker into two, 0.6 merged two real speakers. The pyannote first pass now provides turn boundaries only. Each turn is cut into about 3 s windows, which are embedded with **3D-Speaker CAM++** (it replaces WeSpeaker ResNet34). The windows are clustered with average linkage at a cosine distance of 0.7. Two choices were compared offline on a separate dev set (different LibriSpeech speakers, seed 11) and then checked on the test set and AMI above:
