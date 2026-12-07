@@ -2,6 +2,30 @@
 
 All notable changes to Dictate. Generated from conventional commits by scripts/bump-version.mjs.
 
+## 0.2.0
+
+### Features
+
+- **Weak audio.**
+  - Quiet recordings (a far-away teacher, a low input gain) are levelled before transcription and speaker detection: up to +30 dB, with peaks limited. The saved audio is unchanged.
+  - Live captions follow the room's noise floor instead of a fixed threshold, so a quiet speaker is captioned too.
+  - A lecture recorded 22 dB too quietly went from 18.6 % to 8.0 % WER.
+- **Teacher vs classmates.**
+  - With the Lecture template, the teacher and the classmates near the computer are told apart and named "Teacher" / "Classmate N" (renaming still works).
+  - A far-away teacher split into two speakers is merged back.
+  - Classmates' remarks are dimmed in the transcript and kept out of the lecture notes unless they are questions.
+- **Pause and resume.** The recorder has explicit Pause and Resume buttons next to Start and Stop, plus one in the sidebar while recording. The paused state is shown at once, and the meters and clock dim.
+- The eval has classroom cases (far teacher, near classmates, weak variants) with teacher and role metrics.
+
+### Fixes
+
+- Deleting a session also deletes its per-session settings (note template choice, speaker roles).
+
+### Known limitations
+
+- Teacher/classmate labelling is measured on synthetic classrooms only. A classmate the speaker detection does not separate is labelled as the teacher.
+- Everything in 0.1.0's list still applies.
+
 ## 0.1.0 (2026-12-07)
 
 First release. Everything runs on this computer; see `docs/BENCHMARKS.md` for measured accuracy and `README.md` for what is and is not tested.

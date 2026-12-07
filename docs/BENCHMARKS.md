@@ -100,6 +100,44 @@ For the babble and AMI rows, "WER before" is the previous run of this table, wit
 | ami-IS1009a | 35.9 | 25.1 | 30.4 | 20.1 | 24.5 | — → 24.8 | 4 / 4 | 0.32 |
 | ami-TS3003a | 22.0 | 17.7 | 16.7 | 12.1 | 11.8 | — → 4.6 | 4 / 1 | 0.39 |
 
+**v0.2 (weak-audio levelling, lecture roles).** Rerun of the whole table: every case is unchanged except those whose level the new step raises (ES2004a +13.9 dB, TS3003a +19.8 dB, the two format cases +4.0 / +6.5 dB):
+
+| Case | WER v0.1 → v0.2 | DER v0.1 → v0.2 |
+|---|---|---|
+| ami-ES2004a | 27.0 → 25.5 | 34.6 → 34.4 |
+| ami-TS3003a | 17.7 → 17.8 | 16.7 → 14.8 |
+| format-flac-48k-stereo | 1.3 → 1.9 (2 words of 311) | 5.4 → 5.3 |
+| format-mp3-44k-stereo | 0.6 → 1.9 (4 words of 311) | 5.7 → 5.5 |
+
+### Classrooms: weak audio, teacher vs classmates (tier B)
+
+`crates/dictate-bench/eval/make_classroom.py` builds four synthetic cases from LibriSpeech speakers the other cases do not use, meant to look like a laptop recording a class:
+
+- **The teacher** is far from the microphone: convolved with a synthetic room response (RT60 0.7 s, direct-to-reverberant ratio −4 dB), at about −30 dBFS.
+- **Two classmates** sit next to the laptop: dry speech at about −22 dBFS. They make eight remarks under 5 s each, half over the teacher and half in pauses.
+- There is low-passed room noise at −55 dBFS.
+- `lecture-far` is the teacher alone.
+- The `-weak` variants are the same recordings 22 dB quieter, plus microphone self-noise at −72 dBFS (about −50 dBFS speech).
+
+The lecture template is used. Metrics:
+- **WER** scores everything said (teacher and classmates).
+- **Teacher WER** scores the words labelled as the teacher's against the teacher's reference.
+- **Teacher time** is the share of the teacher's speech labelled as the teacher.
+- **Classmates rejected** is the share of classmates' speech (where the teacher is silent) not labelled as the teacher.
+
+| Case | WER before → now | DER before → now | teacher WER before (all words) → now (teacher's words) | teacher time | classmates rejected |
+|---|---|---|---|---|---|
+| classroom-near | 27.1 → 22.7 | 19.9 → 18.5 | 27.5 → 14.6 | 94.1 % | 71.4 % |
+| classroom-near-weak | 25.6 → 26.4 | 16.2 → 19.1 | 23.9 → 19.6 | 90.9 % | 71.4 % |
+| lecture-far | 6.9 → 5.8 | 14.5 → 12.3 | 6.9 → 5.8 | 99.4 % | — |
+| lecture-far-weak | 18.6 → 8.0 | 52.4 → 10.7 | 18.6 → 8.0 | 97.8 % | — |
+
+- **Levelling** (`dsp::speech_gain`) does most of the work for the lone far teacher. 22 dB too quiet, WER was 18.6 % against 6.9 % at a normal level. Levelling brought it to 8.0 %, with the normal-level copy at 5.8 %. A +2 dB nudge to an already-healthy recording changed the babble case from 10.0 to 16.4 % in a trial run. Recordings less than 3 dB short of −20 dBFS are therefore left alone.
+- **A split teacher.** At −50 dBFS, the diarizer split the teacher into two clusters at the same level, both talking in long turns (7.5 and 6.8 s): DER was 45 %. A cluster within 3 dB of the teacher's level whose turns (merged across gaps under 1.5 s) average at least 5 s is merged back, which brought DER to 10.7 %.
+- **Classmates.** The diarizer finds one of the two classmates, at 6–7 dB above the teacher, in 2.8 s turns. The other classmate's remarks fall inside the teacher's cluster, which is the 29 % of classmate time not rejected. Leaving classmates out of the teacher's words takes teacher WER from 17.6 to 14.6 % (22.3 to 19.6 % weak).
+- In the weak classroom, the microphone's self-noise is raised with the speech, so its signal-to-noise ratio stays 5 dB worse than the normal-level copy, and WER stays higher.
+- These are synthetic rooms. Real classrooms (several metres, HVAC, students farther away than the laptop) are not measured yet.
+
 ### Recorded live instead of imported (tier B)
 
 `record-linux.sh` played two cases in real time into a PulseAudio null sink. The app's capture loop recorded the sink's monitor through cpal → ALSA → PulseAudio, then the normal finalisation ran. This path (spool, resampling, live captions) is the one a real recording takes. No microphone or sound card was involved.
@@ -133,6 +171,7 @@ For the babble and AMI rows, "WER before" is the previous run of this table, wit
 
 - **Overlapped speech on real meetings.** AMI WER is 18–27 %, and deletions still dominate. 27 % of reference words in ES2004a and IS1009a fall where two or more people talk at once, yet 55–70 % of the deleted words do. A single-channel recogniser transcribes at most one voice there, while the reference contains every voice. The optional VoxLock pass (above) recovers some of those words but has not lowered WER. Two things limit it: the diarizer detects about a third of the overlap, and the extracted voices are imperfect.
 - **AMI IS1009a** still has 22–30 s of speaker confusion. Its speakers overlap a lot, and the re-clustering windows straddle speaker changes.
+- **Classmates inside the teacher's cluster.** When a classmate's voice is not separated by the diarizer, their remarks are labelled as the teacher (29 % of classmate time in the synthetic classrooms).
 - All numbers come from one cloud VM, not the §13 laptops. RTF includes about 20 s of LLM notes per case.
 
 ## To do

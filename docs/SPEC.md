@@ -222,6 +222,8 @@ After finalisation succeeds, the spool is transcoded to **Ogg Opus** and the spo
 - **Silero VAD (v5 or later, ONNX, ~2 MB)** on 32 ms frames. Speech threshold and padding are tunable; default pad 200 ms each side.
 - VAD drives chunking for ASR (cut at pauses, max 30 s chunks for Whisper-class models, longer for TDT) and skips silence, which is the biggest single speed-up on lectures.
 
+*As implemented (v0.2):* weak recordings (a teacher across the room, a low input gain) are levelled before VAD, diarization and ASR. One gain for all channels brings the 90th-percentile 30 ms frame level to −20 dBFS, at most +30 dB, with peaks softly limited; recordings less than 3 dB short of that are left alone, and the stored audio is never changed. Live captions detect speech against the adaptive noise floor (absolute floor −62 dB) and level each utterance the same way before decoding.
+
 ### 5.3 Noise handling
 
 Speech enhancement can **hurt** ASR accuracy because it removes cues the ASR model was trained to use and adds artefacts. Rules:
@@ -266,6 +268,8 @@ Target: robust in noise, handles overlap, unknown speaker count (1–20), long r
 
 *As implemented (v0.1):* sherpa-onnx's pyannote pipeline supplies turn boundaries; each turn is then re-embedded in ~3 s windows with 3D-Speaker CAM++ on the original (not enhanced) audio and re-clustered with average linkage (cosine distance 0.7), and clusters too small to be a participant are merged into their nearest neighbour. Overlap masking and enhanced-audio embeddings are not implemented. Measurements and the reasoning are in `docs/BENCHMARKS.md`.
 
+*Teacher and classmates (v0.2):* with the Lecture template on a single-channel recording, the speaker with the most talk time is the teacher. A cluster at the teacher's level (±3 dB) whose turns average at least 5 s is the teacher split in two and is merged back; everyone else is a classmate (in a laptop recording, typically louder and in short remarks). Roles are stored per session and give default names "Teacher" / "Classmate N" (user renames win). Classmates' remarks are dimmed in the transcript and left out of the lecture notes unless they are questions.
+
 **Channel-aware shortcut (D8):** for call recordings, the mic channel is labelled "You" (with an echo/bleed check: if the remote voice leaks into the mic, use cross-channel energy to suppress it), and diarization runs only on the system-audio channel. For in-room meetings with a single mic, the full pipeline runs.
 
 **Live (provisional):** a streaming Sortformer-style model (≤ 4 speakers, low latency) or incremental clustering of embeddings. Labels may change in the final pass; the UI shows them as provisional.
@@ -279,7 +283,7 @@ Target: robust in noise, handles overlap, unknown speaker count (1–20), long r
 
 **Optional, Tier C only:** target-speaker extraction / speech separation on detected overlap regions before re-transcribing those regions. Behind a feature flag until benchmarks prove a WER gain.
 
-*As implemented (v0.1):* the flag is the optional `voxlock-int8` model (no tier installs it by default). When installed, each speaker in a detected overlap region is extracted with VoxLock, enrolled from up to 6 s of that speaker's clean speech, and transcribed again; the region's words are replaced when the extracted transcripts hold at least as many words. Re-clustering then keeps overlapping first-pass turns apart (`recluster::keep_overlaps`), since without that it erased most detected overlap. On AMI it recovers 1–3 % more reference words but has not lowered WER, and it can double the ASR stage (`docs/BENCHMARKS.md`).
+*As implemented (v0.1):* the flag is the optional `voxlock-int8` model (no tier installs it by default). When installed, each speaker in a detected overlap region is extracted with VoxLock, enrolled from up to 6 s of that speaker's clean speech, and transcribed again; an extracted word is added only when no word of the main pass nearby has the same text. Re-clustering then keeps overlapping first-pass turns apart (`recluster::keep_overlaps`), since without that it erased most detected overlap. On AMI it recovers 1–3 % more reference words but has not lowered WER, and it can double the ASR stage (`docs/BENCHMARKS.md`).
 
 ### 5.6 Alignment and formatting
 

@@ -93,6 +93,10 @@ pub fn i16_to_f32(buf: &[i16]) -> Vec<f32> {
 pub const SPEECH_TARGET_DBFS: f32 = -20.0;
 /// Most a quiet recording is boosted by [`speech_gain`].
 pub const MAX_SPEECH_GAIN_DB: f32 = 30.0;
+/// A recording this close to the target is left alone: the models do not
+/// need it, and a small nudge only perturbs borderline decisions (babble
+/// WER moved from 10.0 to 16.4 % on a 2 dB change).
+pub const MIN_SPEECH_GAIN_DB: f32 = 3.0;
 
 /// Gain (linear) that brings a quiet recording's speech up to
 /// [`SPEECH_TARGET_DBFS`], or 1.0 when it is loud enough already.
@@ -101,7 +105,8 @@ pub const MAX_SPEECH_GAIN_DB: f32 = 30.0;
 /// levels across all `channels` (one gain for all of them, so their
 /// relative levels, which the bleed check and the teacher/classmate
 /// heuristics use, are kept). The gain is never below 1 and at most
-/// [`MAX_SPEECH_GAIN_DB`]; a digitally silent recording is left alone.
+/// [`MAX_SPEECH_GAIN_DB`]; a recording less than [`MIN_SPEECH_GAIN_DB`]
+/// below the target, or digitally silent, is left alone.
 pub fn speech_gain(channels: &[&[f32]]) -> f32 {
     const FRAME: usize = 480;
     let mut db: Vec<f32> = channels
@@ -117,7 +122,10 @@ pub fn speech_gain(channels: &[&[f32]]) -> f32 {
     if p90 < -90.0 {
         return 1.0;
     }
-    let gain_db = (SPEECH_TARGET_DBFS - p90).clamp(0.0, MAX_SPEECH_GAIN_DB);
+    let gain_db = (SPEECH_TARGET_DBFS - p90).min(MAX_SPEECH_GAIN_DB);
+    if gain_db < MIN_SPEECH_GAIN_DB {
+        return 1.0;
+    }
     10f32.powf(gain_db / 20.0)
 }
 
@@ -209,8 +217,9 @@ mod tests {
         let mut m = mid.clone();
         apply_gain(&mut m, speech_gain(&[&mid]));
         assert!((level(&m).rms_dbfs - SPEECH_TARGET_DBFS).abs() < 0.5);
-        // Loud and silent recordings are not touched.
+        // Loud, nearly-there and silent recordings are not touched.
         assert_eq!(speech_gain(&[&tone(0.3, 16_000)]), 1.0);
+        assert_eq!(speech_gain(&[&tone(0.11, 16_000)]), 1.0); // about -22 dBFS
         assert_eq!(speech_gain(&[&vec![0.0; 16_000]]), 1.0);
         assert_eq!(speech_gain(&[]), 1.0);
     }
