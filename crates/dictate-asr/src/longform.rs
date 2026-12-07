@@ -318,7 +318,11 @@ pub fn transcribe_long_with(
         let mut fell_back = false;
         if refine {
             let speech_ms = speech_ms_in(*span, &speech);
-            let sparse = (w.len() as f32) < SPARSE_WORDS_PER_S * speech_ms as f32 / 1000.0;
+            let wps: f32 = std::env::var("DICTATE_EXP_WPS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(SPARSE_WORDS_PER_S);
+            let sparse = (w.len() as f32) < wps * speech_ms as f32 / 1000.0;
             if speech_ms >= SPARSE_MIN_SPEECH_MS && sparse {
                 let piece = (SPARSE_PIECE_MS as usize * RATE) / 1000;
                 let pieces = split_quiet(pcm, *span, piece);
