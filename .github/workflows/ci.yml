@@ -47,6 +47,12 @@ jobs:
           git fetch -q --depth=1 origin "$REF"
           git checkout -q FETCH_HEAD
 
+      # The Tauri, sherpa-onnx and llama.cpp builds together outgrow the
+      # runner's free disk; drop preinstalled SDKs this workflow never uses.
+      - name: Free disk space
+        if: runner.os == 'Linux'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+
       - name: Linux system packages
         if: runner.os == 'Linux'
         run: |
@@ -56,6 +62,12 @@ jobs:
       - name: Rust toolchain (pinned in rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # rust-cache can restore sherpa-onnx's extracted prebuilt directory
+      # without its static libraries, and the build script then reuses the
+      # empty directory; make it download the archive afresh.
+      - name: Drop cached sherpa-onnx prebuilt
+        shell: bash
+        run: rm -rf target/sherpa-onnx-prebuilt
       - uses: actions/setup-node@v6
         with:
           node-version: 22
