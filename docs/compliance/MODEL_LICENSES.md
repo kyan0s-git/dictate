@@ -11,6 +11,7 @@ Dictate ships no model weights inside its installers. Users download models from
 | pyannote-segmentation-3.0 | speaker segmentation | A/B/C | MIT | HF `csukuangfj/sherpa-onnx-pyannote-segmentation-3-0` | The upstream pyannote model is gated behind a user agreement on Hugging Face; confirm that redistribution through the mirror is allowed. |
 | 3dspeaker-campplus-en-voxceleb | speaker embedding | A/B/C | Apache-2.0 | k2-fsa/sherpa-onnx releases (export of 3D-Speaker's `speech_campplus_sv_en_voxceleb_16k`) | Replaced WeSpeaker ResNet34 after the diarization eval (docs/BENCHMARKS.md). Trained on VoxCeleb; check whether the dataset terms carry over to the weights. |
 | gtcrn-simple | speech enhancement | A/B/C | MIT | k2-fsa/sherpa-onnx releases | |
+| voxlock-int8 | target-speaker extraction (optional overlap pass) | none (user installs it) | Apache-2.0 | k2-fsa/sherpa-onnx `speech-enhancement-models` release, `sherpa-onnx-voxlock-int8.tar.bz2` (the installer unpacks two files from it) | VoxLock by Arbaz Siddiqui, fine-tuned from Ke Zhang's REAL-TSE baseline. The manifest's `attribution` credits both. The Hugging Face upload lacks the ONNX metadata sherpa-onnx needs, so the sherpa export is used. Check the training data's terms (REAL-TSE is trained on real conversations). |
 | qwen3-1.7b-q4_k_m | notes LLM | A/B | Apache-2.0 | HF `unsloth/Qwen3-1.7B-GGUF` | Third-party quantisation of Qwen3. |
 | qwen3-4b-q4_k_m | notes LLM | C | Apache-2.0 | HF `Qwen/Qwen3-4B-GGUF` | |
 

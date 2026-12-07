@@ -305,6 +305,7 @@ pub fn recluster(
     embedder: &mut dyn Embedder,
     threshold: f32,
     num_speakers: Option<usize>,
+    keep_overlapping: bool,
 ) -> Result<Vec<SpeakerTurn>> {
     let wins = windows(turns, WINDOW_MS, MIN_WINDOW_MS);
     if wins.is_empty() {
@@ -330,7 +331,9 @@ pub fn recluster(
         );
     }
     let (mut out, from) = relabel_from(turns, &wins, &labels);
-    keep_overlaps(turns, &wins, &labels, &mut out, &from);
+    if keep_overlapping {
+        keep_overlaps(turns, &wins, &labels, &mut out, &from);
+    }
     renumber(&mut out);
     Ok(out)
 }
@@ -487,7 +490,7 @@ mod tests {
             turn(12_000, 24_000, 1),
             turn(24_000, 36_000, 2),
         ];
-        let out = recluster(&first, &pcm, &mut ByPitch, 0.5, None)?;
+        let out = recluster(&first, &pcm, &mut ByPitch, 0.5, None, false)?;
         let spk: Vec<u32> = out.iter().map(|t| t.speaker.0).collect();
         assert_eq!(spk, vec![0, 1, 0]);
         Ok(())

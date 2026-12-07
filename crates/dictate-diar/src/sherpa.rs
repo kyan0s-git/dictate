@@ -138,9 +138,14 @@ impl Diarizer for PyannoteDiarizer {
             })
             .collect();
         match self.recluster.as_mut() {
-            Some((emb, threshold)) => {
-                crate::recluster::recluster(&first, pcm, emb, *threshold, opts.num_speakers)
-            }
+            Some((emb, threshold)) => crate::recluster::recluster(
+                &first,
+                pcm,
+                emb,
+                *threshold,
+                opts.num_speakers,
+                opts.keep_overlaps,
+            ),
             None => Ok(first),
         }
     }

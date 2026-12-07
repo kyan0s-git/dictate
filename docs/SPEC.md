@@ -278,6 +278,8 @@ Target: robust in noise, handles overlap, unknown speaker count (1–20), long r
 
 **Optional, Tier C only:** target-speaker extraction / speech separation on detected overlap regions before re-transcribing those regions. Behind a feature flag until benchmarks prove a WER gain.
 
+*As implemented (v0.1):* the flag is the optional `voxlock-int8` model (no tier installs it by default). When installed, each speaker in a detected overlap region is extracted with VoxLock, enrolled from up to 6 s of that speaker's clean speech, and transcribed again; the region's words are replaced when the extracted transcripts hold at least as many words. Re-clustering then keeps overlapping first-pass turns apart (`recluster::keep_overlaps`), since without that it erased most detected overlap. On AMI it recovers 1–3 % more reference words but has not lowered WER, and it can double the ASR stage (`docs/BENCHMARKS.md`).
+
 ### 5.6 Alignment and formatting
 
 - Word timestamps come from the ASR model (TDT/CTC native, Whisper DTW timestamps, or Qwen3-ForcedAligner).

@@ -27,6 +27,11 @@ pub struct DiarizeOptions {
     pub threshold: f32,
     pub min_duration_on_s: f32,
     pub min_duration_off_s: f32,
+    /// Keep overlapping first-pass turns apart when re-clustering (see
+    /// `recluster::keep_overlaps`). Only worth it when overlapped speech is
+    /// transcribed separately: on the eval sets it raised DER on two of
+    /// three noisy cases.
+    pub keep_overlaps: bool,
 }
 
 impl Default for DiarizeOptions {
@@ -36,6 +41,7 @@ impl Default for DiarizeOptions {
             threshold: 0.5,
             min_duration_on_s: 0.3,
             min_duration_off_s: 0.5,
+            keep_overlaps: false,
         }
     }
 }

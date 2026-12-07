@@ -15,7 +15,8 @@ running and releasing.
 | Encrypted library (SQLCipher database, per-session data keys for audio and transcripts so deleting a session crypto-shreds it, master key in the OS keychain or an Argon2id passphrase-wrapped key file) | Implemented, tested |
 | Crash-safe audio spool, recovery on launch, retention sweeps | Implemented, tested |
 | Recording (mic + system audio on Windows/Linux via cpal) with live captions | Implemented; the capture path is tested in CI through a real PulseAudio server (cpal → ALSA → PulseAudio monitor source). **Not yet tested with a physical microphone or sound card** |
-| macOS system audio (Core Audio process tap via cpal 0.18, macOS 14.6+; the app needs macOS 14.2+) | Implemented; compiled and unit-tested on CI's macOS runner, **not tested on a Mac with real audio** |
+| macOS system audio (Core Audio process tap via cpal 0.18, macOS 14.6+; the app needs macOS 14.2+) | Implemented. The app reads the macOS version: below 14.6 the system-audio option is disabled with a note and only the microphone records; from 14.6 it is offered. Compiled and unit-tested on CI's macOS runner, **not tested on a Mac with real audio** |
+| Overlapped speech (where people talk at once) | Optional, experimental: installing the `voxlock-int8` model turns on a pass that extracts each overlapping speaker's voice and transcribes it separately. It recovers 1–3 % more of the words on real meetings but has not lowered WER yet, so it is off by default ([`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)) |
 | Import of audio files (symphonia) | Implemented, tested end to end in the app |
 | Final pass: VAD, Parakeet / Moonshine ASR, pyannote segmentation, 3D-Speaker CAM++ embeddings with second-stage re-clustering, alignment | Implemented (sherpa-onnx), tested end to end with real models on LibriSpeech-built meetings and AMI ([`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)) |
 | Live online diarization | Not implemented (speakers appear after the final pass) |

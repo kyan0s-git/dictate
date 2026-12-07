@@ -282,7 +282,10 @@ fn run_stages(
             let t_diar = Instant::now();
             store.upsert_job(id, "diarize", JobStatus::Running, None, None)?;
             sink.progress("diarize", 0, 1);
-            let opts = DiarizeOptions::default();
+            let opts = DiarizeOptions {
+                keep_overlaps: engines.extractor.is_some(),
+                ..Default::default()
+            };
             let res = (|| -> Result<DiarCheckpoint> {
                 if channel_aware {
                     let mic_spans = engines.vad.detect(&audio[0])?;

@@ -251,10 +251,7 @@
       "kind": "voxlock",
       "license": "Apache-2.0",
       "attribution": "VoxLock by Arbaz Siddiqui (https://github.com/arbazsiddiqui/voxlock), fine-tuned from the REAL-TSE baseline by Ke Zhang (https://github.com/REAL-TSE/wesep-real-tse); Apache-2.0. ONNX export with sherpa-onnx metadata from the sherpa-onnx speech-enhancement-models release.",
-      "tiers": [
-        "B",
-        "C"
-      ],
+      "tiers": [],
       "languages": [],
       "files": [
         {

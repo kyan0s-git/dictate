@@ -179,7 +179,7 @@
           {#each catalog as m (m.id)}
             <tr>
               <td>{m.id} {#if m.recommended}<span class="chip ok">recommended</span>{/if}<div class="small muted">{m.languages.length > 3 ? `${m.languages.length} languages` : m.languages.join(", ") || "any language"}</div></td>
-              <td>{m.role.replace("_", " ")}</td>
+              <td>{m.role.replace("_", " ")}{#if m.role === "voice_extractor"}<div class="small muted">Optional, experimental: transcribes each voice where people talk at once. Recovers 1–3 % more of the words in our tests but does not lower the error rate yet, and can double transcription time on meetings with a lot of crosstalk.</div>{/if}</td>
               <td>{m.license}{#if m.attribution}<div class="small muted">attribution in About</div>{/if}</td>
               <td>{bytes(m.size)}</td>
               <td>
