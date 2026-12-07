@@ -12,7 +12,9 @@ use std::sync::mpsc::{channel, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::Arc;
 use std::time::Instant;
 
-pub use dictate_audio::capture::{list_devices, DeviceInfo};
+pub use dictate_audio::capture::{
+    list_devices, system_audio_support, DeviceInfo, SystemAudioSupport,
+};
 
 pub enum Ctl {
     Pause,

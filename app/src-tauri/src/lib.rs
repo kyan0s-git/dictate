@@ -52,6 +52,7 @@ pub fn run() {
             commands::export_session,
             commands::session_audio,
             commands::list_devices,
+            commands::system_audio_support,
             commands::start_recording,
             commands::pause_recording,
             commands::resume_recording,

@@ -385,6 +385,32 @@ pub fn list_devices() -> Cmd<Vec<Device>> {
     }
 }
 
+#[derive(Serialize)]
+pub struct SystemAudio {
+    supported: bool,
+    note: String,
+}
+
+/// Whether this computer can record system audio (macOS needs 14.6+).
+#[tauri::command]
+pub fn system_audio_support() -> Cmd<SystemAudio> {
+    #[cfg(feature = "capture")]
+    {
+        let s = dictate_service::capture_loop::system_audio_support();
+        Ok(SystemAudio {
+            supported: s.supported,
+            note: s.note,
+        })
+    }
+    #[cfg(not(feature = "capture"))]
+    {
+        Ok(SystemAudio {
+            supported: false,
+            note: "This build cannot record.".into(),
+        })
+    }
+}
+
 #[derive(Deserialize)]
 pub struct StartReq {
     workspace_id: String,

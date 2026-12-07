@@ -67,6 +67,7 @@ export interface SessionDetail {
 
 export interface SearchHit { session_id: string; session_title: string; seg_id: number; start_ms: number; snippet: string }
 export interface Device { name: string; is_default: boolean; is_loopback: boolean }
+export interface SystemAudioSupport { supported: boolean; note: string }
 export interface CatalogEntry {
   id: string; version: string; role: string; kind: string; license: string; attribution?: string;
   tiers: Tier[]; languages: string[]; size: number;
@@ -101,6 +102,7 @@ export const api = {
   exportSession: (id: string, format: ExportFormat, path: string) => invoke<void>("export_session", { req: { id, format, path } }),
   sessionAudio: (id: string) => invoke<ArrayBuffer>("session_audio", { id }),
   listDevices: () => invoke<Device[]>("list_devices"),
+  systemAudioSupport: () => invoke<SystemAudioSupport>("system_audio_support"),
   startRecording: (req: { workspace_id: string; title: string; use_mic: boolean; mic_device: string | null; system_device: string | null; live_captions: boolean }) =>
     invoke<string>("start_recording", { req }),
   pauseRecording: () => invoke<void>("pause_recording"),

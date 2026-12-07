@@ -29,24 +29,83 @@ fn dev_name(d: &cpal::Device) -> String {
         .unwrap_or_else(|_| "Unknown".into())
 }
 
-/// Output devices can be recorded as system audio on this platform: Windows,
-/// or macOS 14.6+ (Core Audio process taps).
-fn output_loopback() -> bool {
-    if cfg!(target_os = "windows") {
-        return true;
-    }
-    if !cfg!(target_os = "macos") {
-        return false;
-    }
-    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *OK.get_or_init(|| {
+/// The first macOS with Core Audio process taps that cpal can open as an
+/// input stream.
+pub const MACOS_SYSTEM_AUDIO: (u32, u32) = (14, 6);
+
+/// Whether this computer can record system audio, and how (or why not).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SystemAudioSupport {
+    pub supported: bool,
+    /// One sentence for the user: how system audio is captured here, or why
+    /// it cannot be.
+    pub note: String,
+}
+
+/// `os` is `std::env::consts::OS`; `macos_version` the `sw_vers` product
+/// version on macOS.
+fn support_for(os: &str, macos_version: Option<&str>) -> SystemAudioSupport {
+    let (supported, note) = match os {
+        "windows" => (
+            true,
+            "Records what an output device plays (WASAPI loopback).".to_string(),
+        ),
+        "macos" => {
+            let (maj, min) = MACOS_SYSTEM_AUDIO;
+            match macos_version {
+                Some(v) if macos_at_least(v, MACOS_SYSTEM_AUDIO) => (
+                    true,
+                    "Records what an output device plays. macOS asks once for permission to record system audio.".to_string(),
+                ),
+                Some(v) => (
+                    false,
+                    format!("Recording system audio needs macOS {maj}.{min} or later; this Mac runs macOS {v}. The microphone still works."),
+                ),
+                None => (
+                    false,
+                    format!("Could not read the macOS version; recording system audio needs macOS {maj}.{min} or later."),
+                ),
+            }
+        }
+        "linux" => (
+            true,
+            "Uses PulseAudio/PipeWire \"monitor\" sources, which appear as input devices."
+                .to_string(),
+        ),
+        other => (
+            false,
+            format!("Recording system audio is not supported on {other}."),
+        ),
+    };
+    SystemAudioSupport { supported, note }
+}
+
+fn macos_version() -> Option<String> {
+    static V: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    V.get_or_init(|| {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
         std::process::Command::new("/usr/bin/sw_vers")
             .arg("-productVersion")
             .output()
             .ok()
             .and_then(|o| String::from_utf8(o.stdout).ok())
-            .is_some_and(|v| macos_at_least(v.trim(), (14, 6)))
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
     })
+    .clone()
+}
+
+/// Whether, and how, this computer can record system audio.
+pub fn system_audio_support() -> SystemAudioSupport {
+    support_for(std::env::consts::OS, macos_version().as_deref())
+}
+
+/// Output devices can be recorded as system audio on this platform: Windows,
+/// or macOS 14.6+ (Core Audio process taps).
+fn output_loopback() -> bool {
+    cfg!(target_os = "windows") || (cfg!(target_os = "macos") && system_audio_support().supported)
 }
 
 /// "14.6.1" >= (14, 6)?
@@ -108,6 +167,7 @@ pub struct Capture {
 pub fn open(name: Option<&str>) -> Result<Capture> {
     let host = cpal::default_host();
     let dev_err = |e: &dyn std::fmt::Display| DictateError::Device(e.to_string());
+    let mut system = false;
     let device = match name {
         None => host
             .default_input_device()
@@ -117,15 +177,28 @@ pub fn open(name: Option<&str>) -> Result<Capture> {
                 .input_devices()
                 .map_err(|e| dev_err(&e))?
                 .find(|d| dev_name(d) == n);
-            if let (None, Some(base), true) =
-                (&found, n.strip_suffix(SYSTEM_SUFFIX), output_loopback())
-            {
+            if let (None, Some(base)) = (&found, n.strip_suffix(SYSTEM_SUFFIX)) {
+                if !output_loopback() {
+                    return Err(DictateError::Device(system_audio_support().note));
+                }
                 found = host
                     .output_devices()
                     .map_err(|e| dev_err(&e))?
                     .find(|d| dev_name(d) == base);
+                system = true;
             }
             found.ok_or_else(|| DictateError::Device(format!("device not found: {n}")))?
+        }
+    };
+    // A failed process tap on macOS is almost always the system-audio
+    // permission; say where to grant it.
+    let dev_err = |e: &dyn std::fmt::Display| {
+        if system && cfg!(target_os = "macos") {
+            DictateError::Device(format!(
+                "{e}. Check that Dictate may record system audio: System Settings → Privacy & Security → Screen & System Audio Recording."
+            ))
+        } else {
+            DictateError::Device(e.to_string())
         }
     };
     let config = device
@@ -200,6 +273,23 @@ mod tests {
         assert!(!macos_at_least("14.5.2", (14, 6)));
         assert!(!macos_at_least("13.7", (14, 6)));
         assert!(!macos_at_least("", (14, 6)));
+    }
+
+    #[test]
+    fn system_audio_support_by_os() {
+        assert!(support_for("windows", None).supported);
+        assert!(support_for("linux", None).supported);
+        assert!(support_for("macos", Some("14.6")).supported);
+        assert!(support_for("macos", Some("15.1")).supported);
+        let old = support_for("macos", Some("14.5"));
+        assert!(!old.supported);
+        assert!(
+            old.note.contains("14.6") && old.note.contains("14.5"),
+            "{}",
+            old.note
+        );
+        assert!(!support_for("macos", None).supported);
+        assert!(!support_for("freebsd", None).supported);
     }
 
     #[test]

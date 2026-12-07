@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { app } from "../lib/app.svelte";
-  import { api, clock, errText, type Device } from "../lib/api";
+  import { api, clock, errText, type Device, type SystemAudioSupport } from "../lib/api";
 
   let devices = $state<Device[]>([]);
+  let sysSupport = $state<SystemAudioSupport | null>(null);
   let title = $state("");
   let useMic = $state(true);
   let micDevice = $state<string>("");
@@ -20,7 +21,7 @@
 
   onMount(async () => {
     try {
-      devices = await api.listDevices();
+      [devices, sysSupport] = await Promise.all([api.listDevices(), api.systemAudioSupport()]);
       const s = await api.getSettings(["live_captions"]);
       liveCaptions = s.live_captions !== "false";
     } catch (e) {
@@ -114,13 +115,17 @@
       </label>
     {/if}
     <label>Also record computer audio (meetings, videos)
-      <select bind:value={systemDevice}>
+      <select bind:value={systemDevice} disabled={sysSupport?.supported === false}>
         <option value="">Off</option>
-        {#each loopbacks as d (d.name)}<option value={d.name}>{d.name}</option>{/each}
+        {#if sysSupport?.supported !== false}
+          {#each loopbacks as d (d.name)}<option value={d.name}>{d.name}</option>{/each}
+        {/if}
       </select>
     </label>
-    {#if loopbacks.length === 0}
-      <p class="muted small">No system-audio source found. On Linux, enable a PulseAudio/PipeWire "monitor" source; on macOS this requires macOS 13+.</p>
+    {#if sysSupport && !sysSupport.supported}
+      <p class="muted small" role="note">{sysSupport.note}</p>
+    {:else if loopbacks.length === 0}
+      <p class="muted small">No system-audio source found. {sysSupport?.note ?? ""}</p>
     {/if}
     <label class="inline"><input type="checkbox" bind:checked={liveCaptions} /> Show live captions (uses a small model; the final transcript is more accurate)</label>
     <label class="inline consent">
