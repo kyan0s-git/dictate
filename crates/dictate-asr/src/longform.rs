@@ -264,6 +264,45 @@ pub fn transcribe_long(
     decode: &DecodeOptions,
     opts: &LongformOptions,
     prior_words: Vec<Word>,
+    on_chunk: impl FnMut(usize, usize, &[Word]) -> Result<()>,
+) -> Result<LongformResult> {
+    transcribe_long_with(engine, None, vad, pcm, decode, opts, prior_words, on_chunk)
+}
+
+/// Decode a sparse chunk with `fallback`, in pieces it can take, with word
+/// times kept inside speech.
+fn decode_fallback(
+    fallback: &mut dyn AsrEngine,
+    pcm: &[f32],
+    span: SpeechSpan,
+    speech: &[SpeechSpan],
+    decode: &DecodeOptions,
+) -> Vec<Word> {
+    let piece = (fallback.max_chunk_secs().max(1.0) * RATE as f32) as usize;
+    let mut out = Vec::new();
+    for p in split_quiet(pcm, span, piece) {
+        let (mut w, _) = decode_with_retry(fallback, pcm, p, decode, 0);
+        if !fallback.has_word_timestamps() {
+            squeeze_into_speech(&mut w, p, speech);
+        }
+        out.extend(w);
+    }
+    out
+}
+
+/// [`transcribe_long`] with a second recogniser for sparse chunks: when the
+/// engine prefers single-speaker chunks and returns too few words for a
+/// chunk's speech, the chunk is decoded again in pieces and, if `fallback`
+/// is given, by `fallback`; the result with clearly more words is kept.
+#[allow(clippy::too_many_arguments)]
+pub fn transcribe_long_with(
+    engine: &mut dyn AsrEngine,
+    mut fallback: Option<&mut (dyn AsrEngine + 'static)>,
+    vad: &mut dyn Vad,
+    pcm: &[f32],
+    decode: &DecodeOptions,
+    opts: &LongformOptions,
+    prior_words: Vec<Word>,
     mut on_chunk: impl FnMut(usize, usize, &[Word]) -> Result<()>,
 ) -> Result<LongformResult> {
     let (chunks, speech) = plan(engine, vad, pcm, opts.pad_ms, &opts.barriers)?;
@@ -276,6 +315,7 @@ pub fn transcribe_long(
     let mut attempted = 0usize;
     for (i, span) in chunks.iter().enumerate().skip(opts.resume_from_chunk) {
         let (mut w, mut g) = decode_with_retry(engine, pcm, *span, decode, 0);
+        let mut fell_back = false;
         if refine {
             let speech_ms = speech_ms_in(*span, &speech);
             let sparse = (w.len() as f32) < SPARSE_WORDS_PER_S * speech_ms as f32 / 1000.0;
@@ -300,9 +340,24 @@ pub fn transcribe_long(
                         g = g2;
                     }
                 }
+                if let Some(fb) = fallback.as_deref_mut() {
+                    let wf = decode_fallback(fb, pcm, *span, &speech, decode);
+                    tracing::debug!(
+                        primary = w.len(),
+                        fallback = wf.len(),
+                        speech_ms,
+                        "sparse chunk decoded by the fallback"
+                    );
+                    if wf.len() > w.len() + w.len() / 4 {
+                        w = wf;
+                        g = Vec::new();
+                        // Its word times already sit inside speech.
+                        fell_back = true;
+                    }
+                }
             }
         }
-        if spread {
+        if spread && !fell_back {
             squeeze_into_speech(&mut w, *span, &speech);
         }
         attempted += 1;

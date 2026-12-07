@@ -15,6 +15,9 @@ use std::path::PathBuf;
 pub struct Engines {
     pub vad: Box<dyn Vad>,
     pub asr: Box<dyn AsrEngine>,
+    /// A second recogniser for chunks the first returns almost nothing for
+    /// (see `dictate_asr::longform::transcribe_long_with`).
+    pub fallback_asr: Option<Box<dyn AsrEngine>>,
     pub diarizer: Option<Box<dyn Diarizer>>,
     /// Separates overlapping speakers so each can be transcribed.
     pub extractor: Option<Box<dyn VoiceExtractor>>,
@@ -102,6 +105,7 @@ pub fn load(paths: &AppPaths, tier: Tier, threads: usize, demo_mode: bool) -> Re
         return Ok(Engines {
             vad: Box::new(EnergyVad::default()),
             asr: Box::new(dictate_asr::mock::ScriptedEngine::words_per_second(2.2)),
+            fallback_asr: None,
             diarizer: None,
             extractor: None,
             llm,
@@ -253,6 +257,25 @@ fn sherpa_engines(
     };
     let asr = build_sherpa_asr(asr_m, threads)?;
     summary.push(format!("asr: {}", asr_m.entry.id));
+    // Parakeet drops speech under babble and crosstalk where Moonshine
+    // keeps it (docs/BENCHMARKS.md), so an installed Moonshine model backs
+    // it up on sparse chunks.
+    let fallback_asr: Option<Box<dyn AsrEngine>> = if asr.prefers_single_speaker_chunks() {
+        match models.iter().find(|m| {
+            matches!(m.entry.role, Role::FinalAsr | Role::LiveAsr)
+                && m.entry.kind == "moonshine"
+                && m.entry.id != asr_m.entry.id
+                && m.entry.id.contains("base")
+        }) {
+            Some(m) => {
+                summary.push(format!("fallback asr: {}", m.entry.id));
+                Some(Box::new(build_sherpa_asr(m, threads)?))
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
 
     let vad: Box<dyn Vad> = match by_role(models, Role::Vad, tier).and_then(|m| m.file(".onnx")) {
         Some(p) => {
@@ -310,6 +333,7 @@ fn sherpa_engines(
     Ok(Some(Engines {
         vad,
         asr: Box::new(asr),
+        fallback_asr,
         diarizer,
         extractor,
         llm: None,

@@ -247,8 +247,6 @@ pub fn transcribe_overlaps(
     }
     let mut out = words;
     for (i, r) in regs.iter().enumerate() {
-        // Every speaker in the region needs a voice sample, else their
-        // words would be lost.
         if covered[i] < r.speakers.len() {
             continue;
         }
@@ -256,19 +254,61 @@ pub fn transcribe_overlaps(
             r.start_ms.saturating_sub(REPLACE_PAD_MS),
             r.end_ms + REPLACE_PAD_MS,
         );
-        let inside = |w: &Word| (lo..hi).contains(&w.mid_ms());
-        let before = out.iter().filter(|w| inside(w)).count();
-        let after = found[i].len();
-        if after >= before && after > 0 {
-            out.retain(|w| !inside(w));
-            out.append(&mut found[i]);
+        let inside: Vec<usize> = (0..out.len())
+            .filter(|&k| (lo..hi).contains(&out[k].mid_ms()))
+            .collect();
+        let before = inside.len();
+        let added = merge_extracted(&mut out, &inside, std::mem::take(&mut found[i]));
+        if added > 0 {
             stats.replaced += 1;
             stats.words_before += before;
-            stats.words_after += after;
+            stats.words_after += before + added;
         }
     }
     out.sort_by_key(|w| w.start_ms);
     Ok((out, stats))
+}
+
+/// Two words are the same when their texts match (case and punctuation
+/// aside) and their midpoints are this close.
+const SAME_WORD_MS: u64 = 1_000;
+
+fn norm(t: &str) -> String {
+    t.chars()
+        .filter(|c| c.is_alphanumeric() || *c == '\'')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Merge words transcribed from extracted voices into `out`. The main pass
+/// usually has the dominant voice right, so its words stay; an extracted
+/// word matching one of them (same text, close in time) only gives that
+/// word its speaker and the overlap flag. Extracted words with no match are
+/// what the main pass dropped, and are added. Returns how many were added.
+/// `inside` indexes the main words in the region.
+fn merge_extracted(out: &mut Vec<Word>, inside: &[usize], extracted: Vec<Word>) -> usize {
+    let mut used = vec![false; inside.len()];
+    let mut add = Vec::new();
+    for e in extracted {
+        let key = norm(&e.text);
+        let hit = inside.iter().enumerate().find(|(j, &k)| {
+            !used[*j]
+                && norm(&out[k].text) == key
+                && out[k].mid_ms().abs_diff(e.mid_ms()) <= SAME_WORD_MS
+        });
+        match hit {
+            Some((j, &k)) => {
+                used[j] = true;
+                out[k].speaker = e.speaker;
+                out[k].overlap = true;
+            }
+            None if !key.is_empty() => add.push(e),
+            None => {}
+        }
+    }
+    let n = add.len();
+    out.extend(add);
+    n
 }
 
 #[cfg(test)]
@@ -334,5 +374,32 @@ mod tests {
         // Under 3 s of clean speech: no sample.
         let s = voice_samples(&[t(0, 2_000, 0), t(5_000, 9_000, 1)]);
         assert!(!s.contains_key(&SpeakerId(0)) && s.contains_key(&SpeakerId(1)));
+    }
+
+    #[test]
+    fn extracted_words_add_only_what_the_main_pass_missed() {
+        let w = |t: &str, a: u64, s: Option<u32>| {
+            let mut w = Word::new(t, a, a + 300, 0.9);
+            w.speaker = s.map(SpeakerId);
+            w
+        };
+        let mut out = vec![
+            w("so", 0, Some(0)),
+            w("we", 400, Some(0)),
+            w("agree", 800, Some(0)),
+        ];
+        // Speaker 0's extracted voice repeats two main words (one with
+        // different case); speaker 1 said "yes" under them.
+        let extracted = vec![
+            w("So,", 50, Some(0)),
+            w("agree", 900, Some(0)),
+            w("yes", 500, Some(1)),
+        ];
+        let added = merge_extracted(&mut out, &[0, 1, 2], extracted);
+        assert_eq!(added, 1);
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[3].text, "yes");
+        assert_eq!(out[3].speaker, Some(SpeakerId(1)));
+        assert!(out[0].overlap && !out[1].overlap && out[2].overlap);
     }
 }

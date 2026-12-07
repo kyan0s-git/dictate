@@ -9,7 +9,7 @@ use crate::paths::{exists, AppPaths};
 use dictate_align::{
     assign_speakers, build_segments, unweave_overlaps, SegmentationOptions, SpeakerTurn,
 };
-use dictate_asr::longform::{transcribe_long, Barrier, LongformOptions};
+use dictate_asr::longform::{transcribe_long_with, Barrier, LongformOptions};
 use dictate_asr::vocab::Vocabulary;
 use dictate_asr::DecodeOptions;
 use dictate_audio::opus_store::{
@@ -383,8 +383,9 @@ fn run_stages(
                     };
                     let prior = std::mem::take(&mut cp.words[ch]);
                     let mut save_err = None;
-                    let r = transcribe_long(
+                    let r = transcribe_long_with(
                         engines.asr.as_mut(),
+                        engines.fallback_asr.as_deref_mut(),
                         engines.vad.as_mut(),
                         &audio[ch],
                         &decode,
