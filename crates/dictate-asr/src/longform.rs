@@ -152,8 +152,11 @@ fn squeeze_into_speech(words: &mut [Word], chunk: SpeechSpan, speech: &[SpeechSp
 /// Parakeet-style models (those that prefer single-speaker chunks) can
 /// return almost nothing for a chunk where several voices overlap or
 /// talkers babble in the background. Such a chunk is decoded again in
-/// shorter pieces, which keeps most of its speech.
-pub const SPARSE_WORDS_PER_S: f32 = 1.5;
+/// shorter pieces and, when a fallback recogniser is installed, by that
+/// recogniser; the result with clearly more words wins. Swept on babble
+/// and AMI (docs/BENCHMARKS.md): 2.5 words per second of VAD speech beat
+/// 1.5 and 2.0 and matched 3.0 at lower cost; clean speech was unaffected.
+pub const SPARSE_WORDS_PER_S: f32 = 2.5;
 /// Only chunks with at least this much VAD speech are checked.
 pub const SPARSE_MIN_SPEECH_MS: u64 = 3_000;
 /// Target length of the pieces of a sparse chunk.
@@ -318,11 +321,7 @@ pub fn transcribe_long_with(
         let mut fell_back = false;
         if refine {
             let speech_ms = speech_ms_in(*span, &speech);
-            let wps: f32 = std::env::var("DICTATE_EXP_WPS")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(SPARSE_WORDS_PER_S);
-            let sparse = (w.len() as f32) < wps * speech_ms as f32 / 1000.0;
+            let sparse = (w.len() as f32) < SPARSE_WORDS_PER_S * speech_ms as f32 / 1000.0;
             if speech_ms >= SPARSE_MIN_SPEECH_MS && sparse {
                 let piece = (SPARSE_PIECE_MS as usize * RATE) / 1000;
                 let pieces = split_quiet(pcm, *span, piece);
