@@ -84,6 +84,10 @@ fn in_process_finalise_after_crash() -> Result<()> {
     assert_eq!(note.template, "lecture");
     assert!(!paths.spool(id).exists(), "spool removed after transcode");
     assert!(paths.opus(id, 0).exists());
+    assert!(paths.clean_opus(id).exists(), "listening copy made");
+    let key = store.session_key(id)?;
+    let clean = dictate_worker::pipeline::load_clean(&paths, &key, id)?.map(|c| c.len());
+    assert!(clean.is_some_and(|n| n > 16_000));
     assert!(store.jobs(id)?.iter().all(|j| j.status == JobStatus::Done));
     assert!(!store.search("review", 10)?.is_empty());
 

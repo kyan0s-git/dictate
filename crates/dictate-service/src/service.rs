@@ -36,6 +36,8 @@ pub struct SessionDetail {
     pub wait: Option<String>,
     /// Per-stage processing time and the engines used (the energy report).
     pub energy: Option<serde_json::Value>,
+    /// A cleaned-up listening copy exists.
+    pub clean_audio: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -190,6 +192,7 @@ impl Service {
             energy: store
                 .setting(&format!("energy:{id}"))?
                 .and_then(|v| serde_json::from_str(&v).ok()),
+            clean_audio: self.paths.clean_opus(id).exists(),
         })
     }
 
@@ -226,27 +229,33 @@ impl Service {
     }
 
     /// Decrypted session audio for playback: 16 kHz mono i16 (channels mixed).
-    pub fn playback_pcm(&self, id: SessionId) -> Result<Vec<i16>> {
+    /// `clean`: the cleaned-up listening copy where one was made, else the
+    /// original.
+    pub fn playback_pcm(&self, id: SessionId, clean: bool) -> Result<Vec<i16>> {
+        use dictate_worker::pipeline::{load_audio, load_clean, mix_down};
         let key = self.store()?.session_key(id)?;
-        let chans = dictate_worker::pipeline::load_audio(&self.paths, &key, id)?;
-        let len = chans.iter().map(Vec::len).max().unwrap_or(0);
-        let mut out = vec![0i16; len];
-        let n = chans.len().max(1) as f32;
-        for (i, o) in out.iter_mut().enumerate() {
-            let s: f32 = chans
-                .iter()
-                .map(|c| c.get(i).copied().unwrap_or(0.0))
-                .sum::<f32>()
-                / n;
-            *o = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
-        }
-        Ok(out)
+        let mono = match clean
+            .then(|| load_clean(&self.paths, &key, id))
+            .transpose()?
+        {
+            Some(Some(c)) => c,
+            _ => mix_down(&load_audio(&self.paths, &key, id)?),
+        };
+        Ok(mono
+            .iter()
+            .map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16)
+            .collect())
+    }
+
+    /// Whether a cleaned-up listening copy exists.
+    pub fn has_clean_audio(&self, id: SessionId) -> bool {
+        self.paths.clean_opus(id).exists()
     }
 
     /// Playback as an in-memory WAV (served to the webview from memory only;
     /// never written to disk in the clear).
-    pub fn playback_wav(&self, id: SessionId) -> Result<Vec<u8>> {
-        Ok(wav_bytes(&self.playback_pcm(id)?, 16_000))
+    pub fn playback_wav(&self, id: SessionId, clean: bool) -> Result<Vec<u8>> {
+        Ok(wav_bytes(&self.playback_pcm(id, clean)?, 16_000))
     }
 
     /// Encrypted backup of the database (SQLCipher online backup).
@@ -385,7 +394,8 @@ mod tests {
         let det = svc.detail(id)?;
         assert_eq!(det.session.state, SessionState::Recovering);
         assert_eq!(det.markers, vec![(1500, "important".to_string())]);
-        let wav = svc.playback_wav(id)?;
+        // No clean copy yet: the original is played.
+        let wav = svc.playback_wav(id, true)?;
         assert_eq!(&wav[..4], b"RIFF");
         assert!(wav.len() > 90_000);
         svc.delete_session(id)?;

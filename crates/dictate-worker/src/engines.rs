@@ -8,7 +8,7 @@ use crate::paths::AppPaths;
 use dictate_asr::AsrEngine;
 use dictate_core::{DictateError, Result, Tier};
 use dictate_diar::vad::{EnergyVad, Vad};
-use dictate_diar::{Diarizer, VoiceExtractor};
+use dictate_diar::{Denoiser, Diarizer, VoiceExtractor};
 use dictate_llm::LlmEngine;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +23,8 @@ pub struct Engines {
     pub diarizer: Option<Box<dyn Diarizer>>,
     /// Separates overlapping speakers so each can be transcribed.
     pub extractor: Option<Box<dyn VoiceExtractor>>,
+    /// Cleans the listening copy (never the audio the transcriber hears).
+    pub denoiser: Option<Box<dyn Denoiser>>,
     pub llm: Option<Box<dyn LlmEngine>>,
     /// Human-readable description of what was loaded (for the UI / logs).
     pub summary: Vec<String>,
@@ -162,6 +164,7 @@ pub fn load(
             fallback_asr: None,
             diarizer: None,
             extractor: None,
+            denoiser: None,
             llm,
             summary,
             tier: None,
@@ -394,12 +397,26 @@ fn sherpa_engines(
             }
             _ => None,
         };
+    let denoiser: Option<Box<dyn Denoiser>> = match by_role(models, Role::Denoiser, tier)
+        .filter(|m| m.entry.kind == "gtcrn")
+        .and_then(|m| Some((m, m.file("gtcrn")?)))
+    {
+        Some((m, model)) => {
+            summary.push(format!("listening clean-up: {}", m.entry.id));
+            Some(Box::new(dictate_diar::sherpa::SherpaDenoiser::new(
+                dictate_diar::sherpa::DenoiserModel::Gtcrn(&model),
+                1,
+            )?))
+        }
+        None => None,
+    };
     Ok(Some(Engines {
         vad,
         asr,
         fallback_asr,
         diarizer,
         extractor,
+        denoiser,
         llm: None,
         summary: std::mem::take(summary),
         tier: None,

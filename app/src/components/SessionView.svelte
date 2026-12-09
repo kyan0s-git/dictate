@@ -66,10 +66,13 @@
     }
   }
 
+  // Play the cleaned-up copy (remembered across sessions).
+  let cleanAudio = $state(localStorage.getItem("dictate.cleanAudio") !== "false");
+
   async function loadAudio() {
     if (audioUrl || !d || busy) return;
     try {
-      const buf = await api.sessionAudio(id);
+      const buf = await api.sessionAudio(id, cleanAudio && d.clean_audio);
       audioUrl = URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
     } catch {
       /* audio may have been purged by retention */
@@ -86,6 +89,21 @@
       seek(seekMs);
     }
   });
+
+  async function toggleClean() {
+    cleanAudio = !cleanAudio;
+    localStorage.setItem("dictate.cleanAudio", String(cleanAudio));
+    const at = audioEl?.currentTime ?? 0;
+    const playing = audioEl ? !audioEl.paused : false;
+    if (audioUrl) URL.revokeObjectURL(audioUrl);
+    audioUrl = null;
+    await loadAudio();
+    await tick();
+    if (audioEl) {
+      audioEl.currentTime = at;
+      if (playing) void audioEl.play();
+    }
+  }
 
   onDestroy(() => {
     if (audioUrl) URL.revokeObjectURL(audioUrl);
@@ -315,7 +333,14 @@
   </dl>
 
   {#if audioUrl}
-    <audio bind:this={audioEl} src={audioUrl} controls ontimeupdate={() => (nowMs = (audioEl?.currentTime ?? 0) * 1000)}></audio>
+    <div class="player">
+      <audio bind:this={audioEl} src={audioUrl} controls ontimeupdate={() => (nowMs = (audioEl?.currentTime ?? 0) * 1000)}></audio>
+      {#if d.clean_audio}
+        <label class="inline small" title="Less background noise and even levels. The transcript always uses the original.">
+          <input type="checkbox" checked={cleanAudio} onchange={toggleClean} /> Clean up audio
+        </label>
+      {/if}
+    </div>
   {/if}
 
   <div class="tabs" role="tablist">
@@ -420,7 +445,9 @@
   .tags { width: 280px; height: 28px; }
   select.sm { height: 28px; font-size: 13px; }
 
-  audio { width: 100%; margin-bottom: 24px; }
+  .player { display: flex; align-items: center; gap: 16px; margin-bottom: 24px; }
+  .player audio { flex: 1; min-width: 0; }
+  .player label { white-space: nowrap; }
 
   .tabs { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 24px; }
   .tabs [role="tab"] { height: 40px; padding: 0 12px; border-radius: 0; margin-bottom: -1px; border-bottom: 2px solid transparent; color: var(--muted); }

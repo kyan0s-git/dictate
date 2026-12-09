@@ -431,9 +431,14 @@ pub async fn export_session(state: State<'_, AppState>, req: ExportReq) -> Cmd<(
 
 /// Decrypted audio as an in-memory WAV for the player.
 #[tauri::command]
-pub async fn session_audio(state: State<'_, AppState>, id: String) -> Cmd<tauri::ipc::Response> {
+pub async fn session_audio(
+    state: State<'_, AppState>,
+    id: String,
+    clean: Option<bool>,
+) -> Cmd<tauri::ipc::Response> {
     let svc = state.svc()?;
-    let wav = blocking(move || svc.playback_wav(parse_id(&id)?)).await?;
+    let clean = clean.unwrap_or(false);
+    let wav = blocking(move || svc.playback_wav(parse_id(&id)?, clean)).await?;
     Ok(tauri::ipc::Response::new(wav))
 }
 
@@ -849,6 +854,7 @@ const SETTINGS: &[&str] = &[
     "theme",
     "power_on_battery",
     "auto_process",
+    "listen_cleanup",
 ];
 
 fn setting_allowed(k: &str) -> bool {

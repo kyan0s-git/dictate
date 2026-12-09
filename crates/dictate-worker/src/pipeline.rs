@@ -108,6 +108,54 @@ pub fn load_audio(paths: &AppPaths, key: &Key, id: SessionId) -> Result<Vec<Vec<
     Ok(chans)
 }
 
+/// Average the channels into one track.
+pub fn mix_down(chans: &[Vec<f32>]) -> Vec<f32> {
+    let len = chans.iter().map(Vec::len).max().unwrap_or(0);
+    let n = chans.len().max(1) as f32;
+    (0..len)
+        .map(|i| {
+            chans
+                .iter()
+                .map(|c| c.get(i).copied().unwrap_or(0.0))
+                .sum::<f32>()
+                / n
+        })
+        .collect()
+}
+
+/// The cleaned-up copy for listening (the transcriber never hears it).
+pub fn listening_copy(
+    chans: &[Vec<f32>],
+    denoiser: Option<&mut (dyn dictate_diar::Denoiser + 'static)>,
+) -> Vec<f32> {
+    let mono = mix_down(chans);
+    let opts = dictate_audio::enhance::EnhanceOptions::default();
+    match denoiser {
+        Some(d) => {
+            let mut f = |x: &[f32]| match d.denoise(x) {
+                Ok(y) => Some(y),
+                Err(e) => {
+                    tracing::warn!(error = %e, "listening clean-up: denoiser failed, piece kept");
+                    None
+                }
+            };
+            dictate_audio::enhance::enhance(&mono, Some(&mut f), &opts)
+        }
+        None => dictate_audio::enhance::enhance(&mono, None, &opts),
+    }
+}
+
+/// The cleaned-up listening copy, if one was made.
+pub fn load_clean(paths: &AppPaths, key: &Key, id: SessionId) -> Result<Option<Vec<f32>>> {
+    let p = paths.clean_opus(id);
+    if !exists(&p) {
+        return Ok(None);
+    }
+    let sealed = std::fs::read(&p)?;
+    let ogg = open_file_bytes(key, &sealed, id.to_string().as_bytes())?;
+    Ok(Some(dsp::i16_to_f32(&decode_ogg_opus(&ogg)?)))
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let tmp = path.with_extension("tmp");
@@ -733,6 +781,13 @@ fn run_stages(
             }
             let sealed = seal_file_bytes(&key, &ogg, id.to_string().as_bytes())?;
             write_atomic(&paths.opus(id, c), &sealed)?;
+        }
+        if store.setting("listen_cleanup")?.as_deref() != Some("false") {
+            sink.progress("transcode", audio.len(), audio.len() + 1);
+            let clean = listening_copy(&audio, engines.denoiser.as_deref_mut());
+            let ogg = encode_ogg_opus(&dsp::f32_to_i16(&clean), quality)?;
+            let sealed = seal_file_bytes(&key, &ogg, id.to_string().as_bytes())?;
+            write_atomic(&paths.clean_opus(id), &sealed)?;
         }
         if !keep_lossless {
             std::fs::remove_file(paths.spool(id))?;

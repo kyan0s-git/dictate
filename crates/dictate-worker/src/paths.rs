@@ -43,6 +43,10 @@ impl AppPaths {
     pub fn opus(&self, id: SessionId, channel: usize) -> PathBuf {
         self.audio_dir().join(format!("{id}.ch{channel}.opus.enc"))
     }
+    /// The cleaned-up listening copy (mono), see `dictate_audio::enhance`.
+    pub fn clean_opus(&self, id: SessionId) -> PathBuf {
+        self.audio_dir().join(format!("{id}.clean.opus.enc"))
+    }
     /// Every audio file belonging to a session (for deletion).
     pub fn session_files(&self, id: SessionId) -> Vec<PathBuf> {
         let prefix = id.to_string();

@@ -71,6 +71,7 @@ export interface SessionDetail {
   side_talk: number[];
   wait: "power" | "later" | null;
   energy: EnergyReport | null;
+  clean_audio: boolean;
 }
 
 export interface StageCost { stage: string; wall_ms: number; cpu_ms: number }
@@ -124,7 +125,7 @@ export const api = {
   rerun: (id: string, from: string) => invoke<void>("rerun", { id, from }),
   deleteSession: (id: string) => invoke<void>("delete_session", { id }),
   exportSession: (id: string, format: ExportFormat, path: string) => invoke<void>("export_session", { req: { id, format, path } }),
-  sessionAudio: (id: string) => invoke<ArrayBuffer>("session_audio", { id }),
+  sessionAudio: (id: string, clean = false) => invoke<ArrayBuffer>("session_audio", { id, clean }),
   listDevices: () => invoke<Device[]>("list_devices"),
   systemAudioSupport: () => invoke<SystemAudioSupport>("system_audio_support"),
   startRecording: (req: { workspace_id: string; title: string; use_mic: boolean; mic_device: string | null; system_device: string | null; live_captions: boolean }) =>

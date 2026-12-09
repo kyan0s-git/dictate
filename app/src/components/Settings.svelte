@@ -48,6 +48,7 @@
   // storage
   let opusQuality = $state("standard");
   let keepLossless = $state(false);
+  let listenCleanup = $state(true);
   // updates
   let update = $state<Update | null>(null);
   let updateMsg = $state("");
@@ -57,7 +58,7 @@
 
   async function loadAll() {
     catalog = await api.modelsCatalog();
-    const s = await api.getSettings(["tier", "language", "live_captions", "demo_mode", "opus_quality", "keep_lossless", "power_on_battery", "auto_process", `vocab:${app.workspaceId}`]);
+    const s = await api.getSettings(["tier", "language", "live_captions", "demo_mode", "opus_quality", "keep_lossless", "power_on_battery", "auto_process", "listen_cleanup", `vocab:${app.workspaceId}`]);
     onBattery = (s.power_on_battery as BatterySetting | null) ?? "efficient";
     autoProcess = s.auto_process !== "false";
     power = await api.powerStatus().catch(() => null);
@@ -67,6 +68,7 @@
     demo = s.demo_mode === "true";
     opusQuality = s.opus_quality ?? "standard";
     keepLossless = s.keep_lossless === "true";
+    listenCleanup = s.listen_cleanup !== "false";
     vocab = s[`vocab:${app.workspaceId}`] ?? "";
     policy = app.workspace ? { ...app.workspace.policy } : null;
   }
@@ -300,6 +302,8 @@
         </select>
       </label>
       <label class="inline"><input type="checkbox" bind:checked={keepLossless} onchange={() => set("keep_lossless", String(keepLossless))} /> Also keep the lossless original (~115 MB/hour)</label>
+      <label class="inline"><input type="checkbox" bind:checked={listenCleanup} onchange={() => set("listen_cleanup", String(listenCleanup))} /> Make a cleaned-up copy for listening</label>
+      <p class="hint">Takes out rumble, typing and room noise, and brings quiet or distant speakers up to an even level. The transcript always uses the original. Adds about a fifth to storage.</p>
       <div><button onclick={backup}>Back up library now</button></div>
       <p class="muted small">Backups are encrypted with the same key as your library.</p>
     {:else if current === "updates"}

@@ -50,6 +50,9 @@ fn db(x: f32) -> f32 {
     20.0 * x.max(1e-9).log10()
 }
 
+/// A denoiser over a piece of audio; `None` keeps the piece as it was.
+pub type DenoiseFn<'a> = &'a mut dyn FnMut(&[f32]) -> Option<Vec<f32>>;
+
 fn from_db(d: f32) -> f32 {
     10f32.powf(d / 20.0)
 }
@@ -182,11 +185,7 @@ pub fn limit(x: &mut [f32], ceiling: f32) {
 }
 
 /// The listening copy of `x` (16 kHz mono).
-pub fn enhance(
-    x: &[f32],
-    denoise: Option<&mut dyn FnMut(&[f32]) -> Option<Vec<f32>>>,
-    o: &EnhanceOptions,
-) -> Vec<f32> {
+pub fn enhance(x: &[f32], denoise: Option<DenoiseFn<'_>>, o: &EnhanceOptions) -> Vec<f32> {
     let mut y = x.to_vec();
     HighPass::new(80.0, RATE as f32).process(&mut y);
     if let Some(d) = denoise {
