@@ -717,7 +717,7 @@ fn run_stages(
     } else {
         store.upsert_job(id, "transcode", JobStatus::Running, None, None)?;
         let quality = match store.setting("opus_quality")?.as_deref() {
-            Some("saver") => OpusQuality::Saver,
+            Some("saver" | "compact") => OpusQuality::Saver,
             Some("high") => OpusQuality::High,
             _ => OpusQuality::Standard,
         };

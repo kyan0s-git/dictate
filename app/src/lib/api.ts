@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type Tier = "A" | "B" | "C";
-export type SessionState = "idle" | "recording" | "paused" | "finalizing" | "ready" | "needs_attention" | "recovering";
+export type SessionState = "idle" | "recording" | "paused" | "finalizing" | "ready" | "needs_attention" | "recovering" | "waiting";
 
 export interface UiError { code: string; message: string; action: string }
 
@@ -42,6 +42,8 @@ export interface SessionRow {
   duration_ms: number;
   created_at: number;
   tags: string[];
+  /** Why a waiting session waits: for power, or set aside by the user. */
+  wait: "power" | "later" | null;
 }
 
 export interface Word { text: string; start_ms: number; end_ms: number; confidence: number; speaker: number | null; overlap?: boolean }
@@ -67,6 +69,23 @@ export interface SessionDetail {
   roles: { teacher: number; classmates: number[]; user_set?: boolean } | null;
   /** Segments that are classmates' side talk (dimmed, left out of the notes). */
   side_talk: number[];
+  wait: "power" | "later" | null;
+  energy: EnergyReport | null;
+}
+
+export interface StageCost { stage: string; wall_ms: number; cpu_ms: number }
+export interface EnergyReport {
+  stages: StageCost[];
+  asr_hardware: "neural_engine" | "cpu";
+  asr_note?: string;
+  profile: "efficient" | "low_power";
+  complete: boolean;
+}
+export type BatterySetting = "efficient" | "low_power" | "wait";
+export interface PowerInfo {
+  status: { source: "ac" | "battery" | "unknown"; percent: number | null };
+  setting: BatterySetting;
+  engine: "neural_engine" | "cpu";
 }
 
 export interface SearchHit { session_id: string; session_title: string; seg_id: number; start_ms: number; snippet: string }
@@ -123,6 +142,9 @@ export const api = {
   setSetting: (key: string, value: string) => invoke<void>("set_setting", { key, value }),
   auditLog: () => invoke<{ records: AuditRecord[]; chain_ok: boolean; first_bad: number | null }>("audit_log"),
   backupNow: () => invoke<string>("backup_now"),
+  powerStatus: () => invoke<PowerInfo>("power_status"),
+  processNow: (id: string) => invoke<void>("process_now", { id }),
+  processLater: (id: string) => invoke<void>("process_later", { id }),
 };
 
 export function on<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {
@@ -169,7 +191,23 @@ export const STATE_LABEL: Record<SessionState, string> = {
   ready: "Ready",
   needs_attention: "Needs attention",
   recovering: "Recovering",
+  waiting: "Waiting",
 };
+
+/** The status word for a session, with the reason when it waits. */
+export function stateLabel(state: SessionState, wait: "power" | "later" | null | undefined): string {
+  if (state === "waiting") return wait === "later" ? "Process later" : "Waiting for power";
+  return STATE_LABEL[state];
+}
+
+/** "1 min 40 s", "45 s", "2 h 5 min". */
+export function duration(ms: number): string {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return s % 60 ? `${m} min ${s % 60} s` : `${m} min`;
+  return `${Math.floor(m / 60)} h ${m % 60} min`;
+}
 
 /** What a processing stage does, in plain words. */
 export const STAGE_LABEL: Record<string, string> = {

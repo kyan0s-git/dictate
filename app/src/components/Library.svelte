@@ -1,7 +1,7 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
   import { app } from "../lib/app.svelte";
-  import { api, clock, stageName, errText, plural, STATE_LABEL, type SearchHit, type SessionRow } from "../lib/api";
+  import { api, clock, stageName, errText, plural, stateLabel, type SearchHit, type SessionRow } from "../lib/api";
   import Icon from "./Icon.svelte";
 
   let query = $state("");
@@ -55,9 +55,9 @@
 
   function stateText(s: SessionRow) {
     const p = app.progress[s.id];
-    if (!p) return STATE_LABEL[s.state];
+    if (!p) return stateLabel(s.state, s.wait);
     const pct = p.total > 1 ? ` ${Math.round((p.done / p.total) * 100)}%` : "";
-    return `${STATE_LABEL[s.state]} · ${stageName(p.stage)}${pct}`;
+    return `${stateLabel(s.state, s.wait)} · ${stageName(p.stage)}${pct}`;
   }
 
   function highlight(snippet: string): string {

@@ -3,6 +3,7 @@
 //! Opus warm storage (SPEC §7.2).
 
 pub mod dsp;
+pub mod enhance;
 pub mod flac;
 pub mod opus_store;
 pub mod resample;

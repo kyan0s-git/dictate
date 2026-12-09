@@ -58,7 +58,7 @@ class AppModel {
           if (!ev.ok) this.notify("A recording could not be fully processed. Open it to retry.", "error");
           void this.refresh();
         }
-      } else if (e.type === "started" || e.type === "failed") {
+      } else if (e.type === "started" || e.type === "failed" || e.type === "held") {
         if (e.type === "failed" && e.message) this.notify(e.message, "error");
         void this.refresh();
       }

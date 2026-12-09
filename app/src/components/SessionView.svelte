@@ -2,7 +2,7 @@
   import { onDestroy, onMount, tick } from "svelte";
   import { ask, save } from "@tauri-apps/plugin-dialog";
   import { app } from "../lib/app.svelte";
-  import { api, clock, stageName, errText, isSideTalk, languageName, plural, speakerName, STATE_LABEL, type ExportFormat, type SessionDetail } from "../lib/api";
+  import { api, clock, duration, stageName, errText, isSideTalk, languageName, plural, speakerName, stateLabel, type ExportFormat, type SessionDetail } from "../lib/api";
   import Icon from "./Icon.svelte";
 
   let { id, seekMs }: { id: string; seekMs?: number } = $props();
@@ -18,8 +18,36 @@
   let tagsDraft = $state("");
   let tab = $state<"notes" | "transcript">("notes");
 
-  const busy = $derived(d ? ["finalizing", "recovering", "recording", "paused"].includes(d.session.state) : false);
+  const busy = $derived(d ? ["finalizing", "recovering", "recording", "paused", "waiting"].includes(d.session.state) : false);
+  const queued = $derived(d ? ["finalizing", "recovering"].includes(d.session.state) : false);
   const progress = $derived(app.progress[id]);
+  const energy = $derived(d?.energy?.complete ? d.energy : null);
+  // The library list follows queue events; reload when this session moves.
+  $effect(() => {
+    const row = app.sessions.find((s) => s.id === id);
+    if (row && d && (row.state !== d.session.state || row.wait !== d.wait)) void load();
+  });
+
+  async function processNow() {
+    try {
+      await api.processNow(id);
+      app.notify("Processing starts as soon as the recording ahead of it is done.");
+      await app.refresh();
+    } catch (e) {
+      app.notify(errText(e), "error");
+    }
+  }
+
+  async function processLater() {
+    try {
+      await api.processLater(id);
+      app.notify("Set aside. Press Process now when you want it processed.");
+      await app.refresh();
+      await load();
+    } catch (e) {
+      app.notify(errText(e), "error");
+    }
+  }
   const speakers = $derived.by(() => {
     const set = new Set<number>();
     for (const s of d?.transcript?.segments ?? []) if (s.speaker !== null) set.add(s.speaker);
@@ -192,7 +220,7 @@
         <h1><button class="title" onclick={() => (editingTitle = true)} title="Rename">{d.session.title}</button></h1>
       {/if}
       <p class="meta">
-        <span class="status {stateClass(d.session.state)}">{STATE_LABEL[d.session.state]}</span>
+        <span class="status {stateClass(d.session.state)}">{stateLabel(d.session.state, d.wait)}</span>
         <span>{when(d.session.started_at ?? d.session.created_at)}</span>
         <span>{clock(d.session.duration_ms)}</span>
         {#if d.session.language}<span>{languageName(d.session.language)}</span>{/if}
@@ -215,9 +243,24 @@
     </div>
   </header>
 
-  {#if busy || progress}
+  {#if d.session.state === "waiting"}
+    <div class="panel notice row-notice" aria-live="polite">
+      <div>
+        <strong>{d.wait === "later" ? "Set aside to process later" : "Waiting for power"}</strong>
+        <p class="small muted">
+          {d.wait === "later"
+            ? "Nothing has been lost: the recording is saved, and finished steps are kept."
+            : "Processing starts when the computer is plugged in (Settings → Power). Finished steps are kept."}
+        </p>
+      </div>
+      <button class="primary" onclick={processNow}>Process now</button>
+    </div>
+  {:else if busy || progress}
     <div class="panel notice" aria-live="polite">
-      <strong>Processing{progress ? `: ${stageName(progress.stage)}` : ""}</strong>
+      <div class="row-notice">
+        <strong>Processing{progress ? `: ${stageName(progress.stage)}` : ""}</strong>
+        {#if queued}<button class="ghost sm" onclick={processLater} title="Stop after the current step and wait until you press Process now">Process later</button>{/if}
+      </div>
       {#if progress && progress.total > 1}
         <div class="bar"><div style="width: {Math.round((progress.done / progress.total) * 100)}%"></div></div>
       {/if}
@@ -258,6 +301,13 @@
         {#each d.markers as [ms, label], i (i)}
           <button class="sm" onclick={() => { tab = "transcript"; void tick().then(() => seek(ms)); }}><Icon name="bookmark" size={12} />{label}<span class="mark">{clock(ms)}</span></button>
         {/each}
+      </dd>
+    {/if}
+    {#if energy}
+      <dt>Processing</dt>
+      <dd class="energy">
+        <span>{duration(energy.stages.reduce((a, s) => a + s.wall_ms, 0))} · {duration(energy.stages.reduce((a, s) => a + s.cpu_ms, 0))} CPU · {energy.asr_hardware === "neural_engine" ? "Neural Engine" : "CPU"}{energy.profile === "low_power" ? " · low power" : ""}</span>
+        {#if energy.asr_note}<span class="hint">{energy.asr_note}</span>{/if}
       </dd>
     {/if}
     <dt><label for="tags-in">Tags</label></dt>
@@ -356,6 +406,9 @@
   .export select { padding-left: 32px; width: 120px; }
 
   .notice { display: flex; flex-direction: column; gap: 8px; padding: 16px 20px; margin-bottom: 24px; }
+  .row-notice { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 16px; }
+  .row-notice p { margin: 4px 0 0; }
+  .energy { display: flex; flex-direction: column; gap: 2px; }
 
   .facts { display: grid; grid-template-columns: 96px 1fr; gap: 12px 16px; align-items: center; margin: 0 0 24px; }
   dt { color: var(--muted); font-size: 13px; }

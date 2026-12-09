@@ -70,6 +70,9 @@ pub struct SessionRow {
     pub duration_ms: i64,
     pub created_at: i64,
     pub tags: Vec<String>,
+    /// Why a `waiting` session waits ("power" or "later").
+    #[serde(default)]
+    pub wait: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -369,7 +372,8 @@ impl Store {
         let sql = format!(
             "SELECT s.id,s.workspace_id,s.folder_id,s.title,s.state,s.source,s.language,s.started_at,s.ended_at,
                     s.duration_ms,s.created_at,
-                    (SELECT group_concat(t.name, char(31)) FROM session_tag st JOIN tag t ON t.id=st.tag_id WHERE st.session_id=s.id)
+                    (SELECT group_concat(t.name, char(31)) FROM session_tag st JOIN tag t ON t.id=st.tag_id WHERE st.session_id=s.id),
+                    (SELECT value FROM setting WHERE key='wait:'||s.id)
              FROM session s {tail}"
         );
         let mut st = self.conn.prepare(&sql).map_err(db_err)?;
@@ -392,6 +396,7 @@ impl Store {
                     r.get(8)?,
                     r.get(9)?,
                     r.get(10)?,
+                    r.get::<_, Option<String>>(12)?,
                 ))
             })
             .map_err(db_err)?;
@@ -410,6 +415,7 @@ impl Store {
                 ended_at,
                 duration_ms,
                 created_at,
+                wait,
             ) = row.map_err(db_err)?;
             out.push(SessionRow {
                 id: id.parse()?,
@@ -426,6 +432,7 @@ impl Store {
                 tags: tags
                     .map(|t| t.split('\u{1f}').map(String::from).collect())
                     .unwrap_or_default(),
+                wait: wait.filter(|_| state == "waiting"),
             });
         }
         Ok(out)

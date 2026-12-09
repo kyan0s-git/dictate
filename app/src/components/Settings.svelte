@@ -4,7 +4,7 @@
   import { relaunch } from "@tauri-apps/plugin-process";
   import { app } from "../lib/app.svelte";
   import { theme } from "../lib/theme.svelte";
-  import { api, bytes, languageName, roleName, errText, on, type AuditRecord, type CatalogEntry, type Policy, type Tier } from "../lib/api";
+  import { api, bytes, languageName, roleName, errText, on, type AuditRecord, type BatterySetting, type CatalogEntry, type Policy, type PowerInfo, type Tier } from "../lib/api";
 
   let { tab = "models" }: { tab?: string } = $props();
   let current = $state("models");
@@ -15,6 +15,7 @@
   const TABS = [
     ["models", "Models"],
     ["general", "General"],
+    ["power", "Power"],
     ["privacy", "Privacy & retention"],
     ["vocab", "Vocabulary"],
     ["storage", "Storage"],
@@ -31,6 +32,15 @@
   let language = $state("en");
   let liveCaptions = $state(true);
   let demo = $state(false);
+  // power
+  let power = $state<PowerInfo | null>(null);
+  let onBattery = $state<BatterySetting>("efficient");
+  let autoProcess = $state(true);
+  const BATTERY: [BatterySetting, string, string][] = [
+    ["efficient", "Efficient", "Full speed, using the Neural Engine where available."],
+    ["low_power", "Low-power cores", "Slower, but cool and quiet. A one-hour recording takes about 15–25 minutes."],
+    ["wait", "Wait until plugged in", "Recordings wait until the computer is charging. You can still process one now."],
+  ];
   // privacy
   let policy = $state<Policy | null>(null);
   // vocab
@@ -47,7 +57,10 @@
 
   async function loadAll() {
     catalog = await api.modelsCatalog();
-    const s = await api.getSettings(["tier", "language", "live_captions", "demo_mode", "opus_quality", "keep_lossless", `vocab:${app.workspaceId}`]);
+    const s = await api.getSettings(["tier", "language", "live_captions", "demo_mode", "opus_quality", "keep_lossless", "power_on_battery", "auto_process", `vocab:${app.workspaceId}`]);
+    onBattery = (s.power_on_battery as BatterySetting | null) ?? "efficient";
+    autoProcess = s.auto_process !== "false";
+    power = await api.powerStatus().catch(() => null);
     tier = s.tier ?? "";
     language = s.language ?? "en";
     liveCaptions = s.live_captions !== "false";
@@ -232,6 +245,28 @@
       </label>
       <label class="inline"><input type="checkbox" bind:checked={liveCaptions} onchange={() => set("live_captions", String(liveCaptions))} /> Live captions while recording</label>
       <label class="inline"><input type="checkbox" bind:checked={demo} onchange={() => set("demo_mode", String(demo))} /> Demo mode (placeholder recognizer when no models are installed)</label>
+    {:else if current === "power"}
+      <div class="sec-head">
+        <h2>Power</h2>
+        <p class="secondary">
+          {#if power}
+            {power.status.source === "battery" ? `On battery${power.status.percent !== null ? ` (${power.status.percent} %)` : ""}` : power.status.source === "ac" ? "Plugged in" : "No battery found, so this computer counts as plugged in"}.
+            Transcription runs on {power.engine === "neural_engine" ? "the Neural Engine" : "the CPU"}.
+          {/if}
+        </p>
+      </div>
+      <fieldset>
+        <legend>On battery</legend>
+        {#each BATTERY as [v, label, note] (v)}
+          <label class="choice">
+            <input type="radio" name="battery" value={v} checked={onBattery === v} onchange={() => { onBattery = v; void set("power_on_battery", v); }} />
+            <span><span class="choice-title">{label}</span><span class="field-note">{note}</span></span>
+          </label>
+        {/each}
+      </fieldset>
+      <p class="field-note">Plugged in, Dictate always processes at full speed.</p>
+      <label class="inline"><input type="checkbox" bind:checked={autoProcess} onchange={() => set("auto_process", String(autoProcess))} /> Process recordings as soon as they stop</label>
+      <p class="field-note">Turned off, new recordings wait until you press Process now on them.</p>
     {:else if current === "privacy"}
       <div class="sec-head"><h2>Privacy and retention</h2><p class="secondary">For {app.workspace?.name}</p></div>
       {#if policy}
@@ -259,7 +294,7 @@
       <h2>Storage</h2>
       <label>Audio quality after processing
         <select bind:value={opusQuality} onchange={() => set("opus_quality", opusQuality)}>
-          <option value="compact">Compact (16 kbps, ~7 MB/hour)</option>
+          <option value="saver">Compact (16 kbps, ~7 MB/hour)</option>
           <option value="standard">Standard (24 kbps, ~11 MB/hour)</option>
           <option value="high">High (32 kbps, ~14 MB/hour)</option>
         </select>
@@ -303,6 +338,7 @@
       <h3>Runtime libraries</h3>
       <ul class="credits small">
         <li>sherpa-onnx (Apache-2.0) with ONNX Runtime (MIT)</li>
+        <li>FluidAudio (Apache-2.0), for transcription on the Apple Neural Engine</li>
         <li>llama.cpp (MIT)</li>
         <li>SQLCipher (BSD-style) with OpenSSL (Apache-2.0)</li>
         <li>Tauri (Apache-2.0 / MIT) and Svelte (MIT)</li>
@@ -333,6 +369,10 @@
   .seg button { height: 28px; border: none; box-shadow: none; background: transparent; font-weight: 400; color: var(--text-2); border-radius: var(--r-sm); }
   .seg button.on { background: var(--surface); color: var(--text); box-shadow: var(--shadow), inset 0 0 0 1px var(--line); }
   textarea { width: 100%; font-family: ui-monospace, monospace; }
+  .choice { display: flex; flex-direction: row; align-items: flex-start; gap: 10px; padding: 6px 0; font-weight: 400; }
+  .choice input { margin-top: 3px; }
+  .choice > span { display: flex; flex-direction: column; gap: 2px; }
+  .choice-title { font-weight: 500; }
   .notes { white-space: pre-wrap; background: var(--raised); padding: 12px 16px; border-radius: var(--r-md); }
   .bad { color: var(--danger); font-weight: 500; }
   .credits { padding-left: 20px; margin: 0; display: flex; flex-direction: column; gap: 8px; }
