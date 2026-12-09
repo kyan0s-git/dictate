@@ -25,6 +25,7 @@ pub mod power;
 pub mod queue;
 pub mod recorder;
 pub mod service;
+pub mod sync;
 
 #[cfg(feature = "capture")]
 pub mod capture_loop;

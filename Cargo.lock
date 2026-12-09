@@ -1391,6 +1391,7 @@ name = "dictate-service"
 version = "0.1.0"
 dependencies = [
  "bzip2 0.6.1",
+ "chrono",
  "dictate-align",
  "dictate-asr",
  "dictate-audio",

@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { check, type Update } from "@tauri-apps/plugin-updater";
   import { relaunch } from "@tauri-apps/plugin-process";
+  import { open as openDialog } from "@tauri-apps/plugin-dialog";
   import { app } from "../lib/app.svelte";
   import { theme } from "../lib/theme.svelte";
   import { api, bytes, languageName, roleName, errText, on, type AuditRecord, type BatterySetting, type CatalogEntry, type Policy, type PowerInfo, type Tier } from "../lib/api";
@@ -19,6 +20,7 @@
     ["privacy", "Privacy & retention"],
     ["vocab", "Vocabulary"],
     ["storage", "Storage"],
+    ["sync", "Sync to folder"],
     ["updates", "Updates"],
     ["audit", "Audit log"],
     ["about", "About & licences"],
@@ -53,12 +55,17 @@
   let update = $state<Update | null>(null);
   let updateMsg = $state("");
   let updating = $state(false);
+  // sync
+  let syncDir = $state("");
+  let syncGit = $state(false);
+  let syncPush = $state(false);
+  let syncing = $state(false);
   // audit
   let audit = $state<{ records: AuditRecord[]; chain_ok: boolean; first_bad: number | null } | null>(null);
 
   async function loadAll() {
     catalog = await api.modelsCatalog();
-    const s = await api.getSettings(["tier", "language", "live_captions", "demo_mode", "opus_quality", "keep_lossless", "power_on_battery", "auto_process", "listen_cleanup", `vocab:${app.workspaceId}`]);
+    const s = await api.getSettings(["tier", "language", "live_captions", "demo_mode", "opus_quality", "keep_lossless", "power_on_battery", "auto_process", "listen_cleanup", "sync_dir", "sync_git", "sync_push", `vocab:${app.workspaceId}`]);
     onBattery = (s.power_on_battery as BatterySetting | null) ?? "efficient";
     autoProcess = s.auto_process !== "false";
     power = await api.powerStatus().catch(() => null);
@@ -70,7 +77,36 @@
     keepLossless = s.keep_lossless === "true";
     listenCleanup = s.listen_cleanup !== "false";
     vocab = s[`vocab:${app.workspaceId}`] ?? "";
+    syncDir = s.sync_dir ?? "";
+    syncGit = s.sync_git === "true";
+    syncPush = s.sync_push === "true";
     policy = app.workspace ? { ...app.workspace.policy } : null;
+  }
+
+  async function chooseSyncDir() {
+    const picked = await openDialog({ directory: true, multiple: false, title: "Choose a folder for your notes" });
+    if (typeof picked !== "string") return;
+    syncDir = picked;
+    await set("sync_dir", picked);
+    await syncNow();
+  }
+
+  async function stopSync() {
+    syncDir = "";
+    await set("sync_dir", "");
+  }
+
+  async function syncNow() {
+    syncing = true;
+    try {
+      const r = await api.syncNow();
+      if (r.git_error) app.notify(`Notes written, but Git said: ${r.git_error}`, "error");
+      else app.notify(r.written === 0 ? "The folder is up to date." : `Wrote ${r.written} note${r.written === 1 ? "" : "s"}${r.committed ? " and committed them" : ""}.`);
+    } catch (e) {
+      app.notify(errText(e), "error");
+    } finally {
+      syncing = false;
+    }
   }
 
   onMount(() => {
@@ -306,6 +342,24 @@
       <p class="hint">Takes out rumble, typing and room noise, and brings quiet or distant speakers up to an even level. The transcript always uses the original. Adds about a fifth to storage.</p>
       <div><button onclick={backup}>Back up library now</button></div>
       <p class="muted small">Backups are encrypted with the same key as your library.</p>
+    {:else if current === "sync"}
+      <div class="sec-head"><h2>Sync to folder</h2><p class="secondary">Keep a Markdown note of every finished recording in a folder: an Obsidian vault, a Logseq graph, a notes repository or anywhere else. Notes are updated when a recording is processed, renamed, tagged or corrected.</p></div>
+      {#if syncDir}
+        <p class="path"><code>{syncDir}</code></p>
+        <div class="row">
+          <button class="primary" onclick={syncNow} disabled={syncing}>{syncing ? "Syncing" : "Sync now"}</button>
+          <button onclick={chooseSyncDir}>Choose another folder</button>
+          <button class="ghost" onclick={stopSync}>Stop syncing</button>
+        </div>
+        <label class="inline"><input type="checkbox" bind:checked={syncGit} onchange={() => set("sync_git", String(syncGit))} /> Commit changes when the folder is a Git repository</label>
+        {#if syncGit}
+          <label class="inline"><input type="checkbox" bind:checked={syncPush} onchange={() => set("sync_push", String(syncPush))} /> Push after committing</label>
+        {/if}
+        <p class="hint">One file per recording, in a folder per workspace, named by date and title, with the title, date, duration, workspace and tags in the front matter. Only these files are committed; the rest of the repository is left alone. Deleting a recording here does not delete its note there.</p>
+      {:else}
+        <div><button class="primary" onclick={chooseSyncDir}>Choose a folder</button></div>
+      {/if}
+      <p class="field-note">Notes in this folder are not encrypted: anything that can read the folder, including cloud sync, can read them. Workspace redaction settings still apply.</p>
     {:else if current === "updates"}
       <h2>Updates</h2>
       <p class="secondary">You have version {app.status?.version}. Updates are signed, and one that fails verification is never installed.</p>
@@ -373,6 +427,7 @@
   .seg button { height: 28px; border: none; box-shadow: none; background: transparent; font-weight: 400; color: var(--text-2); border-radius: var(--r-sm); }
   .seg button.on { background: var(--surface); color: var(--text); box-shadow: var(--shadow), inset 0 0 0 1px var(--line); }
   textarea { width: 100%; font-family: ui-monospace, monospace; }
+  .path code { word-break: break-all; font-size: 13px; }
   .choice { display: flex; flex-direction: row; align-items: flex-start; gap: 10px; padding: 6px 0; font-weight: 400; }
   .choice input { margin-top: 3px; }
   .choice > span { display: flex; flex-direction: column; gap: 2px; }

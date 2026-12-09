@@ -92,6 +92,7 @@ pub fn run() {
             commands::rerun,
             commands::delete_session,
             commands::replace_in_session,
+            commands::sync_now,
             commands::export_session,
             commands::session_audio,
             commands::list_devices,

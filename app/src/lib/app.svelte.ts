@@ -66,6 +66,7 @@ class AppModel {
         void this.refresh();
       }
     });
+    await on<string>("sync://error", (m) => this.notify(`Sync folder: ${m}`, "error"));
     await on<RecorderStatus>("recorder://status", (s) => (this.recorder = s));
     await on<unknown>("recorder://ended", () => {
       this.recorder = null;

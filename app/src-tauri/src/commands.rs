@@ -127,6 +127,29 @@ fn open_library(
     Ok(())
 }
 
+/// Update the sync folder for these sessions in the background, if one is
+/// set (Settings → Sync). Problems are reported to the window, never fatal.
+fn resync(app: &AppHandle, svc: &Arc<Service>, ids: Vec<SessionId>) {
+    let (app, svc) = (app.clone(), svc.clone());
+    std::thread::spawn(move || match svc.sync(Some(&ids)) {
+        Ok(rep) => {
+            if let Some(e) = rep.git_error {
+                let _ = app.emit("sync://error", e);
+            }
+        }
+        Err(e) => {
+            let _ = app.emit("sync://error", e.to_string());
+        }
+    });
+}
+
+/// Write every finished recording to the sync folder now.
+#[tauri::command]
+pub async fn sync_now(state: State<'_, AppState>) -> Cmd<dictate_service::sync::SyncReport> {
+    let svc = state.svc()?;
+    blocking(move || svc.sync(None)).await
+}
+
 /// (Re)start the finalisation queue. The worker reads tier, demo mode and
 /// installed models when it starts, so this runs after any of them change.
 /// A job already running in the old worker finishes first.
@@ -145,8 +168,21 @@ fn restart_queue(app: &AppHandle, state: &AppState, enqueue: &[SessionId]) -> Re
     };
     let h = app.clone();
     let host: Arc<dyn QueueHost> = svc.clone();
+    let sync_svc = svc.clone();
     let queue = FinalizeQueue::spawn(cfg, host, move |ev| {
         let _ = h.emit("queue://event", &ev);
+        if let dictate_service::queue::QueueEvent::Worker {
+            event:
+                dictate_worker::protocol::Event::Finished {
+                    session_id,
+                    ok: true,
+                    yielded: false,
+                    ..
+                },
+        } = &ev
+        {
+            resync(&h, &sync_svc, vec![*session_id]);
+        }
     });
     let mut q = lock(&state.queue)?;
     // Sessions still waiting in the old queue move to the new one.
@@ -303,15 +339,20 @@ fn refuse_if_recording(state: &State<'_, AppState>, ids: &[SessionId]) -> Cmd<()
 /// Move recordings to another workspace.
 #[tauri::command]
 pub fn move_sessions(
+    app: AppHandle,
     state: State<'_, AppState>,
     ids: Vec<String>,
     workspace_id: String,
 ) -> Cmd<()> {
     let svc = state.svc()?;
-    let st = svc.store()?;
-    for id in ids {
-        st.move_session(parse_id(&id)?, &workspace_id)?;
+    let ids = ids
+        .iter()
+        .map(|i| parse_id(i))
+        .collect::<Result<Vec<_>, _>>()?;
+    for id in &ids {
+        svc.store()?.move_session(*id, &workspace_id)?;
     }
+    resync(&app, &svc, ids);
     Ok(())
 }
 
@@ -371,24 +412,47 @@ pub fn search(state: State<'_, AppState>, query: String) -> Cmd<Vec<SearchHit>> 
 }
 
 #[tauri::command]
-pub fn rename_session(state: State<'_, AppState>, id: String, title: String) -> Cmd<()> {
-    Ok(state
-        .svc()?
-        .store()?
-        .update_session_meta(parse_id(&id)?, Some(title.trim()), None, None)?)
+pub fn rename_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    title: String,
+) -> Cmd<()> {
+    let sid = parse_id(&id)?;
+    let svc = state.svc()?;
+    svc.store()?
+        .update_session_meta(sid, Some(title.trim()), None, None)?;
+    resync(&app, &svc, vec![sid]);
+    Ok(())
 }
 
 #[tauri::command]
-pub fn set_tags(state: State<'_, AppState>, id: String, tags: Vec<String>) -> Cmd<()> {
-    Ok(state.svc()?.store()?.set_tags(parse_id(&id)?, &tags)?)
+pub fn set_tags(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    tags: Vec<String>,
+) -> Cmd<()> {
+    let sid = parse_id(&id)?;
+    let svc = state.svc()?;
+    svc.store()?.set_tags(sid, &tags)?;
+    resync(&app, &svc, vec![sid]);
+    Ok(())
 }
 
 #[tauri::command]
-pub fn rename_speaker(state: State<'_, AppState>, id: String, label: u32, name: String) -> Cmd<()> {
-    Ok(state
-        .svc()?
-        .store()?
-        .rename_speaker(parse_id(&id)?, label, name.trim())?)
+pub fn rename_speaker(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    label: u32,
+    name: String,
+) -> Cmd<()> {
+    let sid = parse_id(&id)?;
+    let svc = state.svc()?;
+    svc.store()?.rename_speaker(sid, label, name.trim())?;
+    resync(&app, &svc, vec![sid]);
+    Ok(())
 }
 
 /// Lecture recordings: the user says which speaker is the teacher; the
@@ -464,14 +528,21 @@ pub fn delete_session(state: State<'_, AppState>, id: String) -> Cmd<()> {
 /// Correct a word or phrase throughout a recording's transcript and notes.
 #[tauri::command]
 pub async fn replace_in_session(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     find: String,
     replace: String,
     remember: bool,
 ) -> Cmd<usize> {
+    let sid = parse_id(&id)?;
     let svc = state.svc()?;
-    blocking(move || svc.replace_in_session(parse_id(&id)?, &find, &replace, remember)).await
+    let s2 = svc.clone();
+    let n = blocking(move || s2.replace_in_session(sid, &find, &replace, remember)).await?;
+    if n > 0 {
+        resync(&app, &svc, vec![sid]);
+    }
+    Ok(n)
 }
 
 #[derive(Deserialize)]
@@ -947,6 +1018,9 @@ const SETTINGS: &[&str] = &[
     "power_on_battery",
     "auto_process",
     "listen_cleanup",
+    "sync_dir",
+    "sync_git",
+    "sync_push",
 ];
 
 fn setting_allowed(k: &str) -> bool {
