@@ -94,6 +94,7 @@
   <span class="spacer"></span>
 
   {#if processing > 0}<p class="processing small">Processing {plural(processing, "recording")}</p>{/if}
+  <button class="ghost item" onclick={() => (app.showShortcuts = true)} title="Press ? to show them anywhere"><Icon name="keyboard" />Keyboard shortcuts</button>
   <button class="ghost item" class:active={app.view.name === "settings"} onclick={() => (app.view = { name: "settings" })}><Icon name="settings" />Settings</button>
 
   <div class="foot">

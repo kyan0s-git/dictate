@@ -2,6 +2,7 @@
   import { onDestroy, onMount, tick } from "svelte";
   import { ask, save } from "@tauri-apps/plugin-dialog";
   import { app } from "../lib/app.svelte";
+  import { onShortcut } from "../lib/shortcuts";
   import { api, clock, duration, stageName, errText, isSideTalk, languageName, plural, speakerName, stateLabel, type ExportFormat, type SessionDetail } from "../lib/api";
   import Icon from "./Icon.svelte";
 
@@ -104,6 +105,28 @@
       if (playing) void audioEl.play();
     }
   }
+
+  function nudge(secs: number) {
+    if (!audioEl) return;
+    audioEl.currentTime = Math.max(0, Math.min(audioEl.duration || Infinity, audioEl.currentTime + secs));
+  }
+
+  $effect(() => {
+    const offs = [
+      onShortcut("play", () => {
+        if (!audioEl) return;
+        if (audioEl.paused) void audioEl.play();
+        else audioEl.pause();
+      }),
+      onShortcut("back5", () => nudge(-5)),
+      onShortcut("fwd5", () => nudge(5)),
+      onShortcut("back", () => {
+        if (editingTitle) return;
+        app.view = { name: "library" };
+      }),
+    ];
+    return () => offs.forEach((off) => off());
+  });
 
   onDestroy(() => {
     if (audioUrl) URL.revokeObjectURL(audioUrl);

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { onShortcut } from "../lib/shortcuts";
   import { app } from "../lib/app.svelte";
   import { api, clock, errText, type Device, type SystemAudioSupport } from "../lib/api";
   import Icon from "./Icon.svelte";
@@ -119,17 +120,20 @@
     return Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
   }
 
-  function onKey(e: KeyboardEvent) {
-    if (!active || (e.target as HTMLElement)?.tagName === "INPUT") return;
-    if (e.key === "m") void markNow();
-    if (e.key === " ") {
-      e.preventDefault();
-      void togglePause();
-    }
-  }
+  $effect(() =>
+    onShortcut("stop", () => {
+      if (busy) return;
+      if (active) return stop();
+      if (!consent) return app.notify("Tick the box confirming everyone knows they are being recorded, then press it again.");
+      if (useMic || systemDevice) return start();
+    }),
+  );
+  $effect(() => {
+    if (!active) return;
+    const offs = [onShortcut("pause", togglePause), onShortcut("bookmark", markNow)];
+    return () => offs.forEach((off) => off());
+  });
 </script>
-
-<svelte:window onkeydown={onKey} />
 
 {#if !active}
   <header class="page-head">

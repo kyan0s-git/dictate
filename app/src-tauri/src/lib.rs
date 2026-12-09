@@ -10,6 +10,42 @@ mod state;
 use state::AppState;
 use tauri::Manager;
 
+/// The system-wide recording hotkey: Cmd+Shift+R on macOS, Ctrl+Shift+R
+/// elsewhere. It brings Dictate to the front and starts or stops a
+/// recording (the webview decides which). If another app already owns the
+/// combination, Dictate carries on without it.
+fn register_record_hotkey(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    use tauri_plugin_global_shortcut::{
+        Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
+    };
+    let mods = if cfg!(target_os = "macos") {
+        Modifiers::SUPER | Modifiers::SHIFT
+    } else {
+        Modifiers::CONTROL | Modifiers::SHIFT
+    };
+    let hotkey = Shortcut::new(Some(mods), Code::KeyR);
+    let plugin = tauri_plugin_global_shortcut::Builder::new()
+        .with_handler(move |app, sc, ev| {
+            if ev.state == ShortcutState::Pressed && *sc == hotkey {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.unminimize();
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+                let _ = app.emit("shortcut://record", ());
+            }
+        })
+        .build();
+    if let Err(e) = app.plugin(plugin) {
+        tracing::warn!(error = %e, "global shortcuts unavailable");
+        return;
+    }
+    if let Err(e) = app.global_shortcut().register(hotkey) {
+        tracing::warn!(error = %e, "recording hotkey is taken by another app");
+    }
+}
+
 pub fn run() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -30,6 +66,7 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             app.manage(AppState::new(dir));
+            register_record_hotkey(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

@@ -10,6 +10,10 @@
   import Recorder from "./components/Recorder.svelte";
   import Settings from "./components/Settings.svelte";
   import Sidebar from "./components/Sidebar.svelte";
+  import Shortcuts from "./components/Shortcuts.svelte";
+  import { fire, handleKey, onShortcut } from "./lib/shortcuts";
+  import { listen } from "@tauri-apps/api/event";
+  import { tick } from "svelte";
 
   let error = $state<string | null>(null);
   let onboarding = $state(false);
@@ -26,11 +30,67 @@
     }
   }
 
+  const ready = $derived(!!app.status && !app.status.locked && !onboarding && !error);
+
+  // The library does the action when it is (or comes) on screen.
+  function toLibrary(action: "search" | "import") {
+    app.libraryAction = action;
+    if (app.view.name !== "library") app.view = { name: "library" };
+  }
+
+  async function recordHotkey() {
+    if (!ready) return;
+    if (app.recorder || app.status?.recording) {
+      if (app.view.name !== "record") {
+        app.view = { name: "record" };
+        await tick();
+      }
+      fire("stop");
+    } else {
+      app.view = { name: "record" };
+    }
+  }
+
+  // App-wide shortcuts; pages register their own on top (see lib/shortcuts).
+  $effect(() => {
+    if (!ready) return;
+    const offs = [
+      onShortcut("record", () => {
+        app.view = { name: "record" };
+      }),
+      onShortcut("search", () => toLibrary("search")),
+      onShortcut("import", () => toLibrary("import")),
+      onShortcut("library", () => {
+        app.view = { name: "library" };
+      }),
+      onShortcut("settings", () => {
+        app.view = { name: "settings" };
+      }),
+      onShortcut("workspace", async (i) => {
+        const w = app.workspaces[i ?? 0];
+        if (!w) return;
+        app.workspaceId = w.id;
+        app.view = { name: "library" };
+        await app.refresh();
+      }),
+      onShortcut("help", () => {
+        app.showShortcuts = !app.showShortcuts;
+      }),
+    ];
+    return () => offs.forEach((off) => off());
+  });
+
   onMount(() => {
     void app.listenAll();
     void boot();
+    const un = listen("shortcut://record", () => void recordHotkey());
+    return () => void un.then((f) => f());
   });
 </script>
+
+<svelte:window onkeydown={handleKey} />
+
+{#if app.showShortcuts}<Shortcuts onclose={() => (app.showShortcuts = false)} />{/if}
 
 {#if error}
   <main class="center">

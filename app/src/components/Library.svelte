@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ask, open } from "@tauri-apps/plugin-dialog";
   import { app } from "../lib/app.svelte";
+  import { tick } from "svelte";
   import { api, clock, stageName, errText, plural, stateLabel, type SearchHit, type SessionRow, type Workspace } from "../lib/api";
   import Icon from "./Icon.svelte";
 
@@ -26,6 +27,21 @@
         searching = false;
       }
     }, 200);
+  });
+
+  let searchEl: HTMLInputElement | undefined = $state();
+
+  function focusSearch() {
+    searchEl?.focus();
+    searchEl?.select();
+  }
+
+  // A shortcut pressed on another page asked for this.
+  $effect(() => {
+    const a = app.libraryAction;
+    if (!a) return;
+    app.libraryAction = null;
+    void tick().then(() => (a === "search" ? focusSearch() : importFiles()));
   });
 
   async function importFiles() {
@@ -223,7 +239,7 @@
 
 <div class="search">
   <Icon name="search" />
-  <input type="search" placeholder="Search transcripts" bind:value={query} aria-label="Search transcripts" />
+  <input type="search" placeholder="Search transcripts" bind:this={searchEl} bind:value={query} aria-label="Search transcripts" />
 </div>
 
 {#if query.trim().length >= 3}

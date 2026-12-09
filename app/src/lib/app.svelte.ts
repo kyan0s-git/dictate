@@ -13,6 +13,9 @@ class AppModel {
   status = $state<AppStatus | null>(null);
   view = $state<View>({ name: "library" });
   workspaces = $state<Workspace[]>([]);
+  /** Set by a shortcut pressed outside the library, done when it opens. */
+  libraryAction = $state<"search" | "import" | null>(null);
+  showShortcuts = $state(false);
   workspaceId = $state<string | null>(null);
   sessions = $state<SessionRow[]>([]);
   progress = $state<Record<string, Progress>>({});
