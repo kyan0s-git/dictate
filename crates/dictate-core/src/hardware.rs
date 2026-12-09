@@ -56,9 +56,36 @@ fn idx(t: Tier) -> usize {
     }
 }
 
+/// How hard the worker may run (the power policy in `dictate-service`
+/// chooses one per job).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Profile {
+    /// Full speed with the fewest wasted cycles: performance cores only,
+    /// transcription on the Neural Engine where there is one.
+    #[default]
+    Efficient,
+    /// Slow and cool: efficiency cores (or two threads), lowest priority,
+    /// a smaller notes model.
+    LowPower,
+}
+
+/// Threads for CPU stages never go past this: beyond it the speech models
+/// gain little and every extra thread costs power.
+pub const MAX_WORKER_THREADS: usize = 8;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HardwareProfile {
     pub logical_cores: usize,
+    /// Physical cores (without SMT siblings), when known.
+    #[serde(default)]
+    pub physical_cores: Option<usize>,
+    /// Apple Silicon: performance cores (`hw.perflevel0.logicalcpu`).
+    #[serde(default)]
+    pub perf_cores: Option<usize>,
+    /// Apple Silicon: efficiency cores (`hw.perflevel1.logicalcpu`).
+    #[serde(default)]
+    pub efficiency_cores: Option<usize>,
     pub total_ram_mb: u64,
     /// A GPU the notes LLM can use (Metal on Apple Silicon). The speech
     /// models run on the CPU, so a GPU only matters for tier C's larger LLM.
@@ -115,12 +142,37 @@ impl HardwareProfile {
         self.logical_cores.clamp(1, 2)
     }
 
-    /// Threads the worker may use while recording is in progress elsewhere.
-    pub fn worker_threads(&self, recording: bool) -> usize {
+    /// Threads for the worker's CPU stages in the efficient profile: the
+    /// performance cores on Apple Silicon, else the physical cores, else the
+    /// logical ones, capped at [`MAX_WORKER_THREADS`]. SMT siblings and
+    /// efficiency cores add heat, not speed, to these models. Two fewer
+    /// while a recording is running.
+    pub fn perf_threads(&self, recording: bool) -> usize {
+        let n = self
+            .perf_cores
+            .or(self.physical_cores)
+            .unwrap_or(self.logical_cores)
+            .clamp(1, MAX_WORKER_THREADS);
         if recording {
-            self.logical_cores.saturating_sub(2).max(1)
+            n.saturating_sub(2).max(1)
         } else {
-            self.logical_cores.max(1)
+            n
+        }
+    }
+
+    /// Threads in the low-power profile: the efficiency cores on Apple
+    /// Silicon (the worker is confined to them), else two.
+    pub fn low_power_threads(&self) -> usize {
+        self.efficiency_cores
+            .unwrap_or(2)
+            .clamp(1, 4)
+            .min(self.logical_cores.max(1))
+    }
+
+    pub fn threads_for(&self, profile: Profile) -> usize {
+        match profile {
+            Profile::Efficient => self.perf_threads(false),
+            Profile::LowPower => self.low_power_threads(),
         }
     }
 }
@@ -132,6 +184,9 @@ mod tests {
     fn p(cores: usize, ram: u64, gpu: bool, probe: Option<f32>) -> HardwareProfile {
         HardwareProfile {
             logical_cores: cores,
+            physical_cores: None,
+            perf_cores: None,
+            efficiency_cores: None,
             total_ram_mb: ram,
             has_gpu: gpu,
             benchmark_rtf: probe,
@@ -187,12 +242,34 @@ mod tests {
     fn without_a_probe_cores_and_ram_decide() {
         assert_eq!(p(4, 8_000, false, None).tier(), Tier::A);
         assert_eq!(p(8, 16_000, false, None).tier(), Tier::B);
-        assert_eq!(p(4, 8_000, false, None).worker_threads(true), 2);
+        assert_eq!(p(4, 8_000, false, None).perf_threads(true), 2);
     }
 
     #[test]
     fn averaging() {
         assert_eq!(record_final_rtf(None, 0.2), 0.2);
         assert!((record_final_rtf(Some(0.1), 0.2) - 0.13).abs() < 1e-6);
+    }
+
+    #[test]
+    fn threads_use_performance_cores_not_every_core() {
+        // M2 Pro: 8 performance + 4 efficiency cores.
+        let mut m2 = p(12, 16_000, true, None);
+        m2.perf_cores = Some(8);
+        m2.efficiency_cores = Some(4);
+        assert_eq!(m2.perf_threads(false), 8);
+        assert_eq!(m2.perf_threads(true), 6);
+        assert_eq!(m2.low_power_threads(), 4);
+        assert_eq!(m2.threads_for(Profile::LowPower), 4);
+        // A 4-vCPU VM without topology info.
+        let vm = p(4, 16_000, false, None);
+        assert_eq!(vm.perf_threads(false), 4);
+        assert_eq!(vm.low_power_threads(), 2);
+        // 16 physical / 32 logical: capped.
+        let mut big = p(32, 64_000, false, None);
+        big.physical_cores = Some(16);
+        assert_eq!(big.perf_threads(false), MAX_WORKER_THREADS);
+        // One core.
+        assert_eq!(p(1, 4_000, false, None).low_power_threads(), 1);
     }
 }

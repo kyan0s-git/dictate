@@ -6,7 +6,8 @@ use dictate_core::{DictateError, Result, SessionId, Tier};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+/// 2: stage-boundary handshake (`Boundary` / `Continue`), low-power hello.
+pub const PROTOCOL_VERSION: u32 = 2;
 const MAX_MSG: u32 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -19,9 +20,16 @@ pub enum Request {
         tier: Tier,
         threads: usize,
         demo_mode: bool,
+        /// Low-power profile: the smaller notes model, half the threads.
+        #[serde(default)]
+        low_power: bool,
     },
     Finalize {
         session_id: SessionId,
+    },
+    /// Answer to [`Event::Boundary`]: `go: false` stops the job there.
+    Continue {
+        go: bool,
     },
     Ping,
     Shutdown,
@@ -45,10 +53,19 @@ pub enum Event {
         skipped: bool,
         note: Option<String>,
     },
+    /// The next stage is about to start; the worker waits for a
+    /// [`Request::Continue`].
+    Boundary {
+        session_id: SessionId,
+        next: String,
+    },
     Finished {
         session_id: SessionId,
         ok: bool,
         error_code: Option<String>,
+        /// Stopped at a stage boundary on request; not an error.
+        #[serde(default)]
+        yielded: bool,
     },
     Pong,
     Error {

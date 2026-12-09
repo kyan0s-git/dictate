@@ -7,7 +7,8 @@ use dictate_service::export::{self, ExportInput, Format};
 use dictate_service::installer::{self, HttpFetch};
 use dictate_service::live::LiveCaptions;
 use dictate_service::masterkey::{self, KeySource, Unlock};
-use dictate_service::queue::FinalizeQueue;
+use dictate_service::power::{BatterySetting, PowerStatus};
+use dictate_service::queue::{FinalizeQueue, QueueHost};
 use dictate_service::{import, Service, SessionDetail};
 use dictate_store::{Policy, Redaction, SearchHit, SessionRow, WorkspaceRow};
 use dictate_worker::models::{defaults_for, ModelEntry};
@@ -137,17 +138,85 @@ fn restart_queue(app: &AppHandle, state: &AppState, enqueue: &[SessionId]) -> Re
         data_dir: state.data_dir.clone(),
         master_key_hex: hex::encode(svc.master().as_bytes()),
         tier: state.tier()?,
-        threads: profile.worker_threads(false),
+        threads: profile.perf_threads(false),
+        low_power_threads: profile.low_power_threads(),
         demo_mode: state.demo_mode(),
+        profile: dictate_core::Profile::Efficient,
     };
     let h = app.clone();
-    let queue = FinalizeQueue::spawn(cfg, move |ev| {
+    let host: Arc<dyn QueueHost> = svc.clone();
+    let queue = FinalizeQueue::spawn(cfg, host, move |ev| {
         let _ = h.emit("queue://event", &ev);
     });
-    for id in enqueue {
+    let mut q = lock(&state.queue)?;
+    // Sessions still waiting in the old queue move to the new one.
+    let carried = q
+        .as_ref()
+        .map(FinalizeQueue::pending_ids)
+        .unwrap_or_default();
+    for id in carried.iter().chain(enqueue) {
         queue.enqueue(*id);
     }
-    *lock(&state.queue)? = Some(queue);
+    *q = Some(queue);
+    Ok(())
+}
+
+// ---- power ------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct PowerInfo {
+    status: PowerStatus,
+    setting: BatterySetting,
+    /// The engine transcription uses on this machine: "neural_engine" or "cpu".
+    engine: &'static str,
+}
+
+/// Current power source and policy (Settings → Power). Also re-checks the
+/// queue, so the UI calls it when the window comes to the front.
+#[tauri::command]
+pub fn power_status(state: State<'_, AppState>) -> Cmd<PowerInfo> {
+    let svc = state.svc()?;
+    if let Some(q) = lock(&state.queue)?.as_ref() {
+        q.recheck();
+    }
+    let engine = if dictate_worker::engines::neural_engine_ready(&svc.paths) {
+        "neural_engine"
+    } else {
+        "cpu"
+    };
+    Ok(PowerInfo {
+        status: dictate_service::power::read(),
+        setting: svc.battery_setting(),
+        engine,
+    })
+}
+
+/// "Process now": start this session as soon as the worker is free, even
+/// on battery with "Wait until plugged in", or if it was set aside.
+#[tauri::command]
+pub fn process_now(state: State<'_, AppState>, id: String) -> Cmd<()> {
+    let sid = parse_id(&id)?;
+    if let Some(q) = lock(&state.queue)?.as_ref() {
+        q.process_now(sid);
+    }
+    Ok(())
+}
+
+/// "Process later": set a queued or processing session aside until
+/// "Process now" (a running job stops after its current stage).
+#[tauri::command]
+pub fn process_later(state: State<'_, AppState>, id: String) -> Cmd<()> {
+    let sid = parse_id(&id)?;
+    let st = state.svc()?.store()?.session(sid)?.state;
+    use dictate_core::SessionState as S;
+    if !matches!(st, S::Finalizing | S::Recovering | S::Waiting) {
+        return Err(
+            DictateError::Policy("this session is not waiting to be processed".into()).into(),
+        );
+    }
+    if let Some(q) = lock(&state.queue)?.as_ref() {
+        q.process_later(sid);
+    }
     Ok(())
 }
 
@@ -306,6 +375,9 @@ pub fn delete_session(state: State<'_, AppState>, id: String) -> Cmd<()> {
     let sid = parse_id(&id)?;
     if recording_id(&state).as_deref() == Some(id.as_str()) {
         return Err(DictateError::Policy("stop the recording first".into()).into());
+    }
+    if let Some(q) = lock(&state.queue)?.as_ref() {
+        q.remove(sid);
     }
     Ok(state.svc()?.delete_session(sid)?)
 }
@@ -548,9 +620,18 @@ fn finish_recording(
             }
         }
     }
+    let later = state
+        .svc()
+        .ok()
+        .and_then(|s| s.store().ok()?.setting("auto_process").ok().flatten())
+        .as_deref()
+        == Some("false");
     if let Ok(g) = state.queue.lock() {
         if let Some(q) = g.as_ref() {
             q.enqueue(id);
+            if later {
+                q.process_later(id);
+            }
         }
     }
 }
@@ -766,6 +847,8 @@ const SETTINGS: &[&str] = &[
     "tier",
     "live_captions",
     "theme",
+    "power_on_battery",
+    "auto_process",
 ];
 
 fn setting_allowed(k: &str) -> bool {
@@ -805,6 +888,10 @@ pub fn set_setting(
     }
     if key == "demo_mode" || key == "tier" {
         restart_queue(&app, &state, &[])?;
+    } else if key == "power_on_battery" {
+        if let Some(q) = lock(&state.queue)?.as_ref() {
+            q.recheck();
+        }
     }
     Ok(())
 }

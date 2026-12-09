@@ -63,11 +63,27 @@ pub fn has_llm_gpu() -> bool {
     cfg!(all(target_os = "macos", target_arch = "aarch64"))
 }
 
+/// `sysctl -n <name>` as a number (macOS core topology).
+fn sysctl_usize(name: &str) -> Option<usize> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let out = std::process::Command::new("/usr/sbin/sysctl")
+        .arg("-n")
+        .arg(name)
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
 pub fn probe() -> HardwareProfile {
     HardwareProfile {
         logical_cores: std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(1),
+        physical_cores: sysinfo::System::physical_core_count(),
+        perf_cores: sysctl_usize("hw.perflevel0.logicalcpu"),
+        efficiency_cores: sysctl_usize("hw.perflevel1.logicalcpu"),
         total_ram_mb: total_ram_mb(),
         has_gpu: has_llm_gpu(),
         benchmark_rtf: Some(throughput_rtf()),

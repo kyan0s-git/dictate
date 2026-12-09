@@ -11,6 +11,8 @@ use dictate_diar::vad::{EnergyVad, Vad};
 use dictate_diar::{Diarizer, VoiceExtractor};
 use dictate_llm::LlmEngine;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 pub struct Engines {
     pub vad: Box<dyn Vad>,
@@ -27,8 +29,43 @@ pub struct Engines {
     /// The tier whose models were loaded, when they are real ones (not the
     /// demo engine): final-pass speed is recorded against it.
     pub tier: Option<Tier>,
+    /// Where transcription runs: "neural_engine" or "cpu".
+    pub asr_hardware: &'static str,
+    /// Why transcription is on the CPU although a Neural Engine model is
+    /// installed (shown in the session: fail visible, not silent).
+    pub asr_note: Option<String>,
+    /// Set if the Neural Engine failed mid-job and the CPU took over.
+    pub ane_failed: Option<Arc<AtomicBool>>,
 }
 
+impl Engines {
+    /// The engine transcription actually used so far.
+    pub fn asr_hardware_now(&self) -> &'static str {
+        match &self.ane_failed {
+            Some(f) if f.load(Ordering::Relaxed) => "cpu",
+            _ => self.asr_hardware,
+        }
+    }
+}
+
+/// Kind of the Core ML Parakeet, run by the `dictate-ane` helper.
+pub const COREML_KIND: &str = "coreml_tdt";
+
+/// Whether this build can run Core ML models on the Neural Engine.
+pub const NEURAL_ENGINE_PLATFORM: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+
+/// True when transcription will use the Neural Engine: Apple Silicon, the
+/// Core ML model installed, and the helper shipped beside this program.
+pub fn neural_engine_ready(paths: &AppPaths) -> bool {
+    NEURAL_ENGINE_PLATFORM
+        && installed(paths).iter().any(|m| m.entry.kind == COREML_KIND)
+        && std::env::current_exe()
+            .ok()
+            .and_then(|e| dictate_asr::ane::AneAsr::helper_beside(&e))
+            .is_some()
+}
+
+#[derive(Clone)]
 pub struct InstalledModel {
     pub entry: ModelEntry,
     pub dir: PathBuf,
@@ -75,25 +112,42 @@ pub fn installed(paths: &AppPaths) -> Vec<InstalledModel> {
     out
 }
 
+/// The installed model for `role`, preferring one made for `tier`. Core ML
+/// models are not returned: only the Neural Engine helper runs them.
 pub fn by_role(models: &[InstalledModel], role: Role, tier: Tier) -> Option<&InstalledModel> {
+    let usable = |m: &&InstalledModel| m.entry.role == role && m.entry.kind != COREML_KIND;
     models
         .iter()
-        .filter(|m| m.entry.role == role)
+        .filter(usable)
         .find(|m| m.entry.tiers.contains(&tier))
-        .or_else(|| models.iter().find(|m| m.entry.role == role))
+        .or_else(|| models.iter().find(usable))
 }
 
 /// Load engines for the final pass. In demo mode (no models), a scripted ASR
 /// and energy VAD are used so the UI can be exercised end-to-end.
-pub fn load(paths: &AppPaths, tier: Tier, threads: usize, demo_mode: bool) -> Result<Engines> {
+///
+/// `low_power`: the notes model is the tier-A one where installed, with half
+/// the threads (the low-power profile of the power policy).
+pub fn load(
+    paths: &AppPaths,
+    tier: Tier,
+    threads: usize,
+    demo_mode: bool,
+    low_power: bool,
+) -> Result<Engines> {
     let models = installed(paths);
     let mut summary = Vec::new();
     let _ = (&models, threads);
+    let (llm_tier, llm_threads) = if low_power {
+        (Tier::A, (threads / 2).max(1))
+    } else {
+        (tier, threads)
+    };
 
     #[cfg(feature = "sherpa")]
     {
         if let Some(mut e) = sherpa_engines(&models, tier, threads as i32, &mut summary)? {
-            e.llm = load_llm(&models, tier, threads, &mut e.summary);
+            e.llm = load_llm(&models, llm_tier, llm_threads, &mut e.summary);
             e.tier = Some(tier);
             return Ok(e);
         }
@@ -101,7 +155,7 @@ pub fn load(paths: &AppPaths, tier: Tier, threads: usize, demo_mode: bool) -> Re
 
     if demo_mode {
         summary.push("demo: scripted ASR, energy VAD, extractive notes".into());
-        let llm = load_llm(&models, tier, threads, &mut summary);
+        let llm = load_llm(&models, llm_tier, llm_threads, &mut summary);
         return Ok(Engines {
             vad: Box::new(EnergyVad::default()),
             asr: Box::new(dictate_asr::mock::ScriptedEngine::words_per_second(2.2)),
@@ -111,6 +165,9 @@ pub fn load(paths: &AppPaths, tier: Tier, threads: usize, demo_mode: bool) -> Re
             llm,
             summary,
             tier: None,
+            asr_hardware: "cpu",
+            asr_note: None,
+            ane_failed: None,
         });
     }
     Err(DictateError::Model(
@@ -255,8 +312,8 @@ fn sherpa_engines(
     else {
         return Ok(None);
     };
-    let asr = build_sherpa_asr(asr_m, threads)?;
-    summary.push(format!("asr: {}", asr_m.entry.id));
+    let (asr, asr_hardware, asr_note, ane_failed) =
+        neural_engine_asr(models, tier, asr_m, threads, summary)?;
     // Parakeet drops speech under babble and crosstalk where Moonshine
     // keeps it (docs/BENCHMARKS.md), so an installed Moonshine model backs
     // it up on sparse chunks.
@@ -265,7 +322,9 @@ fn sherpa_engines(
             models.iter().filter(|m| {
                 // Any other final-pass model; one installed before
                 // `fallback_tiers` existed has no such field.
-                m.entry.role == Role::FinalAsr && m.entry.id != asr_m.entry.id
+                m.entry.role == Role::FinalAsr
+                    && m.entry.id != asr_m.entry.id
+                    && m.entry.kind != COREML_KIND
             })
         };
         match candidates()
@@ -337,14 +396,85 @@ fn sherpa_engines(
         };
     Ok(Some(Engines {
         vad,
-        asr: Box::new(asr),
+        asr,
         fallback_asr,
         diarizer,
         extractor,
         llm: None,
         summary: std::mem::take(summary),
         tier: None,
+        asr_hardware,
+        asr_note,
+        ane_failed,
     }))
+}
+
+#[cfg(feature = "sherpa")]
+type AsrChoice = (
+    Box<dyn AsrEngine>,
+    &'static str,
+    Option<String>,
+    Option<Arc<AtomicBool>>,
+);
+
+/// The final-pass recogniser: the Core ML Parakeet on the Neural Engine
+/// when this is Apple Silicon, it is installed and its helper starts, with
+/// the ONNX model (`onnx`) built only if the helper fails; else `onnx` on
+/// the CPU.
+#[cfg(feature = "sherpa")]
+fn neural_engine_asr(
+    models: &[InstalledModel],
+    _tier: Tier,
+    onnx: &InstalledModel,
+    threads: i32,
+    summary: &mut Vec<String>,
+) -> Result<AsrChoice> {
+    use dictate_asr::ane::{AneAsr, FailoverAsr};
+    // `DICTATE_ASR_ENGINE=cpu`: the CPU path even where the Neural Engine
+    // works, to compare the two (scripts/mac-check.sh).
+    let forced_cpu = std::env::var("DICTATE_ASR_ENGINE").as_deref() == Ok("cpu");
+    let coreml = models
+        .iter()
+        .find(|m| m.entry.kind == COREML_KIND)
+        .filter(|_| !forced_cpu);
+    let mut note = None;
+    if let (true, Some(cm)) = (NEURAL_ENGINE_PLATFORM, coreml) {
+        let helper = std::env::current_exe()
+            .ok()
+            .and_then(|e| AneAsr::helper_beside(&e));
+        match helper.map(|h| AneAsr::spawn(&h, &cm.dir)) {
+            Some(Ok(ane)) => {
+                summary.push(format!(
+                    "asr: {} (Neural Engine, {}); CPU fallback: {}",
+                    cm.entry.id,
+                    ane.compute_units(),
+                    onnx.entry.id
+                ));
+                let fb = onnx.clone();
+                let f = FailoverAsr::new(
+                    Box::new(ane),
+                    Box::new(move || {
+                        Ok(Box::new(build_sherpa_asr(&fb, threads)?) as Box<dyn AsrEngine>)
+                    }),
+                );
+                let failed = f.failed_flag();
+                return Ok((Box::new(f), "neural_engine", None, Some(failed)));
+            }
+            Some(Err(e)) => {
+                tracing::warn!(code = %e.code(), error = %e, "Neural Engine helper did not start");
+                note =
+                    Some("Transcribed on the CPU: the Neural Engine was not available".to_string());
+            }
+            None => {
+                tracing::warn!("Neural Engine helper not found beside the worker");
+                note =
+                    Some("Transcribed on the CPU: the Neural Engine helper is missing".to_string());
+            }
+        }
+    }
+    let asr = build_sherpa_asr(onnx, threads)?;
+    summary.push(format!("asr: {} (CPU)", onnx.entry.id));
+    Ok((Box::new(asr), "cpu", note, None))
 }
 
 #[cfg(test)]
@@ -374,6 +504,7 @@ mod tests {
                 tiers: vec![],
                 fallback_tiers: vec![],
                 languages: vec![],
+                platforms: vec![],
                 files: vec![
                     f("uncached_decode.int8.onnx"),
                     f("cached_decode.int8.onnx"),

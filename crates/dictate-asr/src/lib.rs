@@ -10,6 +10,7 @@
 //!   filtering, custom-vocabulary correction, live/final agreement confidence
 //!   and ROVER merging for accuracy mode.
 
+pub mod ane;
 pub mod confidence;
 pub mod guards;
 pub mod live;

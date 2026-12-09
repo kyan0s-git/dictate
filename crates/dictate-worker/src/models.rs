@@ -61,6 +61,12 @@ pub struct ModelEntry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fallback_tiers: Vec<Tier>,
     pub languages: Vec<String>,
+    /// Platforms this model runs on (`macos-aarch64`, `linux-x86_64`, …; see
+    /// [`current_platform`]). Empty: every platform. A platform-specific
+    /// model is installed in addition to the tier's default for its role
+    /// (e.g. the Neural Engine Parakeet next to the ONNX one it falls back to).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<String>,
     pub files: Vec<ModelFile>,
     /// A `.tar.bz2` the files with a `member` come from (some publishers,
     /// e.g. sherpa-onnx releases, ship models only as archives). It is
@@ -69,7 +75,16 @@ pub struct ModelEntry {
     pub archive: Option<ModelFile>,
 }
 
+/// `<os>-<arch>` of this build, as used in [`ModelEntry::platforms`].
+pub fn current_platform() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
 impl ModelEntry {
+    pub fn supports_platform(&self, platform: &str) -> bool {
+        self.platforms.is_empty() || self.platforms.iter().any(|p| p == platform)
+    }
+
     /// Bytes to download: the archive, plus files that are not in it.
     pub fn download_size(&self) -> u64 {
         self.archive.as_ref().map_or(0, |a| a.size)
@@ -157,23 +172,34 @@ pub fn verify_installed(entry: &ModelEntry, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Default model id per role for a hardware tier (SPEC §12.1).
+/// Default model id per role for a hardware tier (SPEC §12.1), on this
+/// platform.
 pub fn defaults_for<'a>(manifest: &'a Manifest, tier: Tier, language: &str) -> Vec<&'a ModelEntry> {
+    defaults_for_platform(manifest, tier, language, &current_platform())
+}
+
+pub fn defaults_for_platform<'a>(
+    manifest: &'a Manifest,
+    tier: Tier,
+    language: &str,
+    platform: &str,
+) -> Vec<&'a ModelEntry> {
     use std::collections::HashMap;
+    let lang_ok = |m: &ModelEntry| {
+        m.languages.is_empty() || m.languages.iter().any(|l| l == language || l == "*")
+    };
     let mut by_role: HashMap<Role, &ModelEntry> = HashMap::new();
     for m in &manifest.models {
-        let lang_ok =
-            m.languages.is_empty() || m.languages.iter().any(|l| l == language || l == "*");
-        if !lang_ok || !m.tiers.contains(&tier) {
+        if !lang_ok(m) || !m.tiers.contains(&tier) || !m.platforms.is_empty() {
             continue;
         }
         by_role.entry(m.role).or_insert(m);
     }
     let mut v: Vec<_> = by_role.into_values().collect();
     for m in &manifest.models {
-        let lang_ok =
-            m.languages.is_empty() || m.languages.iter().any(|l| l == language || l == "*");
-        if lang_ok && m.fallback_tiers.contains(&tier) && !v.iter().any(|x| x.id == m.id) {
+        let extra = m.fallback_tiers.contains(&tier)
+            || (!m.platforms.is_empty() && m.tiers.contains(&tier));
+        if lang_ok(m) && extra && m.supports_platform(platform) && !v.iter().any(|x| x.id == m.id) {
             v.push(m);
         }
     }
@@ -218,6 +244,7 @@ mod tests {
             tiers: vec![Tier::A],
             fallback_tiers: vec![],
             languages: vec![],
+            platforms: vec![],
             files: vec![ModelFile {
                 path: "a.onnx".into(),
                 url: String::new(),
@@ -271,6 +298,25 @@ mod bundled {
                     && ids.contains(&"moonshine-base-en-int8")
             );
         }
+        // The Neural Engine model only on Apple Silicon, next to ONNX.
+        let ane = "parakeet-tdt-0.6b-v3-coreml";
+        for tier in [Tier::B, Tier::C] {
+            let on = |p: &str| -> Vec<String> {
+                defaults_for_platform(&m, tier, "en", p)
+                    .iter()
+                    .map(|e| e.id.clone())
+                    .collect()
+            };
+            let mac = on("macos-aarch64");
+            assert!(mac.iter().any(|i| i == ane), "{mac:?}");
+            assert!(mac.iter().any(|i| i == "parakeet-tdt-0.6b-v3-int8"));
+            for p in ["linux-x86_64", "windows-x86_64", "macos-x86_64"] {
+                assert!(!on(p).iter().any(|i| i == ane), "{p}");
+            }
+        }
+        assert!(!defaults_for_platform(&m, Tier::A, "en", "macos-aarch64")
+            .iter()
+            .any(|e| e.id == ane));
         for tier in [Tier::A, Tier::B, Tier::C] {
             let roles: Vec<Role> = defaults_for(&m, tier, "en")
                 .iter()

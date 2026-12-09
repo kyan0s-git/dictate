@@ -37,6 +37,12 @@ pub const STAGES: &[&str] = &["diarize", "asr", "align", "notes", "transcode"];
 pub trait ProgressSink {
     fn progress(&mut self, stage: &str, done: usize, total: usize);
     fn stage_done(&mut self, stage: &str, skipped: bool, note: Option<String>);
+    /// Asked before each stage that still has to run. `false` stops the
+    /// job here (the power policy wants it to wait, or to restart the worker
+    /// with another profile); finished stages stay checkpointed.
+    fn may_continue(&mut self, _next_stage: &str) -> bool {
+        true
+    }
 }
 
 pub struct NullSink;
@@ -195,14 +201,16 @@ fn job_done(store: &Store, id: SessionId, stage: &str) -> Result<Option<Option<V
         .map(|j| j.checkpoint))
 }
 
-/// Run (or resume) finalisation for one session.
+/// Run (or resume) finalisation for one session. `Ok(false)`: the sink
+/// asked to stop between stages; the session stays in Finalizing and the
+/// next call resumes at the first unfinished stage.
 pub fn finalize(
     store: &mut Store,
     paths: &AppPaths,
     engines: &mut Engines,
     id: SessionId,
     sink: &mut dyn ProgressSink,
-) -> Result<()> {
+) -> Result<bool> {
     let session = store.session(id)?;
     match session.state {
         SessionState::Recovering => {
@@ -214,6 +222,9 @@ pub fn finalize(
         SessionState::Ready => {
             store.transition(id, Transition::Rerun, serde_json::json!({}))?;
         }
+        SessionState::Waiting => {
+            store.transition(id, Transition::Proceed, serde_json::json!({}))?;
+        }
         SessionState::Finalizing => {}
         other => {
             return Err(DictateError::Internal(format!(
@@ -223,9 +234,10 @@ pub fn finalize(
         }
     }
     match run_stages(store, paths, engines, id, sink) {
-        Ok(()) => {
+        Ok(false) => Ok(false),
+        Ok(true) => {
             store.transition(id, Transition::JobsSucceeded, serde_json::json!({}))?;
-            Ok(())
+            Ok(true)
         }
         Err(e) => {
             tracing::error!(code = %e.code(), "finalisation failed");
@@ -245,7 +257,14 @@ fn run_stages(
     engines: &mut Engines,
     id: SessionId,
     sink: &mut dyn ProgressSink,
-) -> Result<()> {
+) -> Result<bool> {
+    // Stop before `stage` if it still has to run and the sink says so.
+    let stop_before = |store: &Store, sink: &mut dyn ProgressSink, stage: &str| -> Result<bool> {
+        Ok(job_done(store, id, stage)?.is_none() && !sink.may_continue(stage))
+    };
+    if stop_before(store, sink, "diarize")? {
+        return Ok(false);
+    }
     let key = store.session_key(id)?;
     let mut audio = load_audio(paths, &key, id)?;
     // Quiet recordings (a far-away speaker, a low input gain) are brought
@@ -368,6 +387,9 @@ fn run_stages(
             Some(&e.code().to_string()),
         );
     };
+    if stop_before(store, sink, "asr")? {
+        return Ok(false);
+    }
     let asr_cp: AsrCheckpoint = match job_done(store, id, "asr")? {
         Some(Some(cp)) => {
             sink.stage_done("asr", true, None);
@@ -501,6 +523,9 @@ fn run_stages(
         });
 
     // ---- Alignment → final transcript -----------------------------------------
+    if stop_before(store, sink, "align")? {
+        return Ok(false);
+    }
     let doc: TranscriptDoc = if job_done(store, id, "align")?.is_some() {
         sink.stage_done("align", true, None);
         store
@@ -600,6 +625,9 @@ fn run_stages(
     };
 
     // ---- Notes -----------------------------------------------------------------
+    if stop_before(store, sink, "notes")? {
+        return Ok(false);
+    }
     if job_done(store, id, "notes")?.is_some() {
         sink.stage_done("notes", true, None);
     } else {
@@ -680,6 +708,9 @@ fn run_stages(
     }
 
     // ---- Transcode to warm storage --------------------------------------------
+    if exists(&paths.spool(id)) && stop_before(store, sink, "transcode")? {
+        return Ok(false);
+    }
     if job_done(store, id, "transcode")?.is_some() || !exists(&paths.spool(id)) {
         store.upsert_job(id, "transcode", JobStatus::Done, None, None)?;
         sink.stage_done("transcode", true, None);
@@ -709,7 +740,7 @@ fn run_stages(
         store.upsert_job(id, "transcode", JobStatus::Done, None, None)?;
         sink.stage_done("transcode", false, None);
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Clear stage results so `finalize` re-runs them (e.g. after a model upgrade).

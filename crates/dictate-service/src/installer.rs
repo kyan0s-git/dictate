@@ -421,6 +421,7 @@ mod tests {
             tiers: vec![dictate_core::Tier::A],
             fallback_tiers: vec![],
             languages: vec![],
+            platforms: vec![],
             files: vec![ModelFile {
                 path: "m.onnx".into(),
                 url: "https://x/m.onnx".into(),

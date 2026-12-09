@@ -12,6 +12,7 @@
 //! * [`import`] — decode audio/video files into a session.
 //! * [`export`] — Markdown, plain text, SRT, WebVTT and JSON, with redaction.
 //! * [`installer`] — resumable, hash-verified model downloads.
+//! * [`power`] — battery or mains, and what the queue does on battery.
 //! * [`queue::FinalizeQueue`] — serial finalisation through the supervised
 //!   worker process.
 
@@ -20,6 +21,7 @@ pub mod import;
 pub mod installer;
 pub mod live;
 pub mod masterkey;
+pub mod power;
 pub mod queue;
 pub mod recorder;
 pub mod service;

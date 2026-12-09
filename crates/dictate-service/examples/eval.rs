@@ -136,7 +136,9 @@ fn run() -> Result<()> {
         master_key_hex: hex::encode(key.as_bytes()),
         tier: a.tier,
         threads: a.threads,
+        low_power_threads: a.threads,
         demo_mode: false,
+        profile: dictate_core::Profile::Efficient,
     });
 
     let mut results = Vec::new();
@@ -346,29 +348,33 @@ fn eval_case(
     let mut stages: Vec<Value> = Vec::new();
     let mut last = Instant::now();
     let mut fail: Option<String> = None;
-    let ok = sup.finalize(id, |ev| match ev {
-        Event::StageDone {
-            stage,
-            skipped,
-            note,
-            ..
-        } => {
-            stages.push(json!({
-                "stage": stage,
-                "seconds": (last.elapsed().as_secs_f64() * 100.0).round() / 100.0,
-                "skipped": skipped,
-                "note": note,
-            }));
-            last = Instant::now();
-        }
-        Event::Finished {
-            error_code: Some(c),
-            ..
-        } => fail = Some(c.clone()),
-        _ => {}
-    })?;
+    let ok = sup.finalize(
+        id,
+        |ev| match ev {
+            Event::StageDone {
+                stage,
+                skipped,
+                note,
+                ..
+            } => {
+                stages.push(json!({
+                    "stage": stage,
+                    "seconds": (last.elapsed().as_secs_f64() * 100.0).round() / 100.0,
+                    "skipped": skipped,
+                    "note": note,
+                }));
+                last = Instant::now();
+            }
+            Event::Finished {
+                error_code: Some(c),
+                ..
+            } => fail = Some(c.clone()),
+            _ => {}
+        },
+        |_| true,
+    )?;
     let finalize_s = t1.elapsed().as_secs_f64();
-    if !ok {
+    if ok != (dictate_worker::supervisor::JobEnd::Done { ok: true }) {
         return Err(DictateError::Inference(format!(
             "finalize failed: {}",
             fail.unwrap_or_default()
@@ -398,6 +404,8 @@ fn eval_case(
         "notes_template": d.note.as_ref().map(|n| n.template.clone()),
         "notes": d.note.as_ref().map(|n| n.body.clone()),
         "hypothesis": hyp_text,
+        // Per-stage wall and CPU time, and where transcription ran.
+        "energy": d.energy.clone().unwrap_or(Value::Null),
     });
 
     if let Ok(reference) = std::fs::read_to_string(sets.join(format!("{name}.txt"))) {

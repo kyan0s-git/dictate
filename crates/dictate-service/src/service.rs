@@ -32,6 +32,10 @@ pub struct SessionDetail {
     /// Lecture recordings: ids of the segments that are classmates' side
     /// talk (shown dimmed, left out of the notes).
     pub side_talk: Vec<u32>,
+    /// Why a `waiting` session waits: "power" or "later".
+    pub wait: Option<String>,
+    /// Per-stage processing time and the engines used (the energy report).
+    pub energy: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -182,6 +186,10 @@ impl Service {
             template: store.setting(&format!("template:{id}"))?,
             roles,
             side_talk,
+            wait: store.setting(&format!("wait:{id}"))?,
+            energy: store
+                .setting(&format!("energy:{id}"))?
+                .and_then(|v| serde_json::from_str(&v).ok()),
         })
     }
 
@@ -249,6 +257,56 @@ impl Service {
         self.store()?
             .audit("user", "library.backup", &path.to_string_lossy())?;
         Ok(path)
+    }
+}
+
+impl crate::queue::QueueHost for Service {
+    fn battery_setting(&self) -> crate::power::BatterySetting {
+        let v = self
+            .store()
+            .ok()
+            .and_then(|s| s.setting(crate::power::BatterySetting::KEY).ok().flatten());
+        crate::power::BatterySetting::parse(v.as_deref())
+    }
+
+    fn wait_reason(&self, id: SessionId) -> Option<crate::queue::WaitReason> {
+        let v = self.store().ok()?.setting(&format!("wait:{id}")).ok()??;
+        crate::queue::WaitReason::parse(&v)
+    }
+
+    fn hold(&self, id: SessionId, reason: crate::queue::WaitReason) -> bool {
+        let Ok(mut st) = self.store() else {
+            return false;
+        };
+        let Ok(s) = st.session(id) else {
+            return false;
+        };
+        let key = format!("wait:{id}");
+        let same = st.setting(&key).ok().flatten().as_deref() == Some(reason.as_str());
+        if s.state == SessionState::Waiting && same {
+            return false;
+        }
+        if let Err(e) = st.set_setting(&key, reason.as_str()) {
+            tracing::warn!(code = %e.code(), "could not record why a session waits");
+            return false;
+        }
+        if s.state != SessionState::Waiting {
+            if let Err(e) = st.transition(
+                id,
+                Transition::Defer,
+                serde_json::json!({ "reason": reason.as_str() }),
+            ) {
+                tracing::warn!(code = %e.code(), "could not hold session");
+                return false;
+            }
+        }
+        true
+    }
+
+    fn release(&self, id: SessionId) {
+        if let Ok(st) = self.store() {
+            let _ = st.delete_setting(&format!("wait:{id}"));
+        }
     }
 }
 
@@ -384,6 +442,41 @@ mod tests {
         // question or an answer either.
         assert_eq!(det.side_talk, vec![1, 2]);
         assert!(svc.set_teacher(id, 9).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn held_sessions_wait_survive_a_restart_and_are_cleaned_up() -> Result<()> {
+        use crate::queue::{QueueHost, WaitReason};
+        let d = tempfile::tempdir()?;
+        let paths = AppPaths::new(d.path());
+        let master = Key::generate();
+        let svc = Service::open(paths.clone(), master.clone())?;
+        let id = {
+            let mut st = svc.store()?;
+            let ws = st.ensure_default_workspace()?;
+            let s = st.create_session(&ws.id, "Later", SessionSource::Import)?;
+            st.transition(s.id, Transition::Import, serde_json::json!({}))?;
+            s.id
+        };
+        assert!(svc.hold(id, WaitReason::Power));
+        assert!(!svc.hold(id, WaitReason::Power));
+        assert!(svc.hold(id, WaitReason::Later));
+        assert_eq!(svc.detail(id)?.session.state, SessionState::Waiting);
+        assert_eq!(svc.detail(id)?.wait.as_deref(), Some("later"));
+        drop(svc);
+        // After a restart it is queued again and still marked "later".
+        let svc = Service::open(paths, master)?;
+        assert_eq!(svc.on_launch()?.to_finalize, vec![id]);
+        assert_eq!(svc.wait_reason(id), Some(WaitReason::Later));
+        svc.release(id);
+        assert_eq!(svc.wait_reason(id), None);
+        svc.store()?.set_setting(&format!("energy:{id}"), "{}")?;
+        svc.hold(id, WaitReason::Power);
+        svc.delete_session(id)?;
+        let st = svc.store()?;
+        assert_eq!(st.setting(&format!("wait:{id}"))?, None);
+        assert_eq!(st.setting(&format!("energy:{id}"))?, None);
         Ok(())
     }
 }

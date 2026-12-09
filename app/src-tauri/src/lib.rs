@@ -68,6 +68,9 @@ pub fn run() {
             commands::set_setting,
             commands::audit_log,
             commands::backup_now,
+            commands::power_status,
+            commands::process_now,
+            commands::process_later,
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {

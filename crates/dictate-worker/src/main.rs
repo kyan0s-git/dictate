@@ -4,18 +4,46 @@
 use dictate_core::{DictateError, Result, SessionId};
 use dictate_crypto::Key;
 use dictate_store::Store;
+use dictate_worker::energy::{EnergyReport, StageTimer};
 use dictate_worker::engines;
 use dictate_worker::paths::AppPaths;
 use dictate_worker::pipeline::{self, ProgressSink};
 use dictate_worker::protocol::{read_msg, write_msg, Event, Request, PROTOCOL_VERSION};
-use std::io::{BufReader, BufWriter, Stdout, Write};
+use std::io::{BufRead, BufReader, BufWriter, Stdout, Write};
 
-struct Sink<'a> {
+struct Sink<'a, R: BufRead> {
     out: &'a mut BufWriter<Stdout>,
+    input: &'a mut R,
     id: SessionId,
+    timer: StageTimer,
+    report: &'a mut EnergyReport,
 }
 
-impl ProgressSink for Sink<'_> {
+impl<R: BufRead> ProgressSink for Sink<'_, R> {
+    fn may_continue(&mut self, next: &str) -> bool {
+        let asked = write_msg(
+            self.out,
+            &Event::Boundary {
+                session_id: self.id,
+                next: next.into(),
+            },
+        );
+        if asked.is_err() {
+            self.timer.start();
+            return true;
+        }
+        // Anything but a clear "stop" carries on: a missing answer must
+        // never stall a job.
+        let go = !matches!(
+            read_msg::<_, Request>(self.input),
+            Ok(Some(Request::Continue { go: false }))
+        );
+        if go {
+            self.timer.start();
+        }
+        go
+    }
+
     fn progress(&mut self, stage: &str, done: usize, total: usize) {
         let _ = write_msg(
             self.out,
@@ -28,6 +56,9 @@ impl ProgressSink for Sink<'_> {
         );
     }
     fn stage_done(&mut self, stage: &str, skipped: bool, note: Option<String>) {
+        if let (false, Some(cost)) = (skipped, self.timer.finish(stage)) {
+            self.report.add(cost);
+        }
         let _ = write_msg(
             self.out,
             &Event::StageDone {
@@ -60,6 +91,7 @@ fn run() -> Result<()> {
         tier,
         threads,
         demo_mode,
+        low_power,
     }) = read_msg(&mut input)?
     else {
         return Err(DictateError::Internal("expected hello".into()));
@@ -100,10 +132,10 @@ fn run() -> Result<()> {
         match req {
             Request::Ping => write_msg(&mut out, &Event::Pong)?,
             Request::Shutdown => break,
-            Request::Hello { .. } => {}
+            Request::Hello { .. } | Request::Continue { .. } => {}
             Request::Finalize { session_id } => {
                 if engines.is_none() {
-                    match engines::load(&paths, tier, threads, demo_mode) {
+                    match engines::load(&paths, tier, threads, demo_mode, low_power) {
                         Ok(e) => {
                             tracing::info!(loaded = ?e.summary, "engines loaded");
                             engines = Some(e);
@@ -117,6 +149,7 @@ fn run() -> Result<()> {
                                     session_id,
                                     ok: false,
                                     error_code: Some(e.code().to_string()),
+                                    yielded: false,
                                 },
                             )?;
                             continue;
@@ -126,16 +159,42 @@ fn run() -> Result<()> {
                 let Some(eng) = engines.as_mut() else {
                     continue;
                 };
+                let energy_key = format!("energy:{session_id}");
+                let mut report = EnergyReport::resume(
+                    store
+                        .setting(&energy_key)
+                        .ok()
+                        .flatten()
+                        .and_then(|v| serde_json::from_str(&v).ok()),
+                );
                 let mut sink = Sink {
                     out: &mut out,
+                    input: &mut input,
                     id: session_id,
+                    timer: StageTimer::new(),
+                    report: &mut report,
                 };
                 let r = pipeline::finalize(&mut store, &paths, eng, session_id, &mut sink);
+                report.asr_hardware = eng.asr_hardware_now().into();
+                report.asr_note = match &eng.ane_failed {
+                    Some(f) if f.load(std::sync::atomic::Ordering::Relaxed) => {
+                        Some("Finished on the CPU: the Neural Engine stopped responding".into())
+                    }
+                    _ => eng.asr_note.clone(),
+                };
+                report.profile = if low_power { "low_power" } else { "efficient" }.into();
+                report.complete = matches!(r, Ok(true));
+                if let Ok(json) = serde_json::to_string(&report) {
+                    if let Err(e) = store.set_setting(&energy_key, &json) {
+                        tracing::warn!(code = %e.code(), "could not save the energy report");
+                    }
+                }
                 write_msg(
                     &mut out,
                     &Event::Finished {
                         session_id,
                         ok: r.is_ok(),
+                        yielded: matches!(r, Ok(false)),
                         error_code: r.err().map(|e| e.code().to_string()),
                     },
                 )?;
@@ -164,7 +223,7 @@ fn check_models(args: &[String]) -> Result<()> {
             m.entry.id, m.entry.role, m.entry.kind
         );
     }
-    let e = engines::load(&paths, tier, 2, false)?;
+    let e = engines::load(&paths, tier, 2, false, false)?;
     for line in e.summary {
         println!("{line}");
     }

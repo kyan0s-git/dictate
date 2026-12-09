@@ -64,7 +64,7 @@ fn in_process_finalise_after_crash() -> Result<()> {
     let (_d, paths, master, id) = setup(12, true)?;
     let mut store = Store::open(&paths.db(), master)?;
     assert_eq!(store.sessions_needing_recovery()?.len(), 1);
-    let mut engines = dictate_worker::engines::load(&paths, Tier::A, 2, true)?;
+    let mut engines = dictate_worker::engines::load(&paths, Tier::A, 2, true, false)?;
     pipeline::finalize(&mut store, &paths, &mut engines, id, &mut NullSink)?;
 
     let row = store.session(id)?;
@@ -127,6 +127,7 @@ fn spawn_worker(
             tier: Tier::A,
             threads: 1,
             demo_mode: true,
+            low_power: false,
         },
     )?;
     assert!(matches!(
@@ -145,11 +146,13 @@ fn worker_killed_mid_asr_resumes_from_checkpoint() -> Result<()> {
     write_msg(&mut tx, &Request::Finalize { session_id: id })?;
     let mut seen = 0;
     while let Some(ev) = read_msg::<_, Event>(&mut rx)? {
-        if let Event::Progress { stage, done, .. } = ev {
-            if stage == "asr" && done >= 3 {
+        match ev {
+            Event::Boundary { .. } => write_msg(&mut tx, &Request::Continue { go: true })?,
+            Event::Progress { stage, done, .. } if stage == "asr" && done >= 3 => {
                 seen = done;
                 break;
             }
+            _ => {}
         }
     }
     child.kill()?;
@@ -174,6 +177,7 @@ fn worker_killed_mid_asr_resumes_from_checkpoint() -> Result<()> {
     let mut ok = false;
     while let Some(ev) = read_msg::<_, Event>(&mut rx)? {
         match ev {
+            Event::Boundary { .. } => write_msg(&mut tx, &Request::Continue { go: true })?,
             Event::Progress { stage, done, .. }
                 if stage == "asr" && first_asr_progress.is_none() =>
             {
@@ -195,5 +199,83 @@ fn worker_killed_mid_asr_resumes_from_checkpoint() -> Result<()> {
     );
     let store = Store::open(&paths.db(), master)?;
     assert_eq!(store.session(id)?.state, SessionState::Ready);
+    Ok(())
+}
+
+/// Power policy: the app says "stop" at a stage boundary; the job ends
+/// cleanly with finished stages kept, and the next run picks up there.
+#[test]
+fn worker_stops_at_a_stage_boundary_and_resumes_without_redoing_work() -> Result<()> {
+    let (_d, paths, master, id) = setup(20, false)?;
+    let (mut child, mut tx, mut rx) = spawn_worker(&paths, &master)?;
+    write_msg(&mut tx, &Request::Finalize { session_id: id })?;
+    let mut asked = Vec::new();
+    let mut yielded = false;
+    while let Some(ev) = read_msg::<_, Event>(&mut rx)? {
+        match ev {
+            Event::Boundary { next, .. } => {
+                let go = next != "align";
+                asked.push(next);
+                write_msg(&mut tx, &Request::Continue { go })?;
+            }
+            Event::Finished { yielded: y, ok, .. } => {
+                assert!(ok);
+                yielded = y;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(yielded);
+    assert_eq!(asked, vec!["diarize", "asr", "align"]);
+    {
+        let store = Store::open(&paths.db(), master.clone())?;
+        assert_eq!(store.session(id)?.state, SessionState::Finalizing);
+        let jobs = store.jobs(id)?;
+        let st = |n: &str| jobs.iter().find(|j| j.stage == n).map(|j| j.status);
+        assert_eq!(st("asr"), Some(JobStatus::Done));
+        assert_ne!(st("align"), Some(JobStatus::Done));
+    }
+    // Held while waiting, then resumed: ASR is not run again.
+    {
+        let mut store = Store::open(&paths.db(), master.clone())?;
+        store.transition(id, Transition::Defer, serde_json::json!({}))?;
+    }
+    write_msg(&mut tx, &Request::Finalize { session_id: id })?;
+    let mut asr_skipped = None;
+    let mut asked = Vec::new();
+    while let Some(ev) = read_msg::<_, Event>(&mut rx)? {
+        match ev {
+            Event::Boundary { next, .. } => {
+                asked.push(next);
+                write_msg(&mut tx, &Request::Continue { go: true })?;
+            }
+            Event::StageDone { stage, skipped, .. } if stage == "asr" => {
+                asr_skipped = Some(skipped)
+            }
+            Event::Finished { ok, yielded, .. } => {
+                assert!(ok && !yielded);
+                break;
+            }
+            _ => {}
+        }
+    }
+    write_msg(&mut tx, &Request::Shutdown)?;
+    child.wait()?;
+    assert_eq!(asr_skipped, Some(true));
+    assert_eq!(asked, vec!["align", "notes", "transcode"]);
+    let store = Store::open(&paths.db(), master)?;
+    assert_eq!(store.session(id)?.state, SessionState::Ready);
+    // One energy report across both runs, each stage once.
+    let report: dictate_worker::energy::EnergyReport = serde_json::from_str(
+        &store
+            .setting(&format!("energy:{id}"))?
+            .ok_or_else(|| dictate_core::DictateError::NotFound("energy".into()))?,
+    )
+    .map_err(|e| dictate_core::DictateError::Internal(e.to_string()))?;
+    let names: Vec<&str> = report.stages.iter().map(|s| s.stage.as_str()).collect();
+    assert_eq!(names, vec!["diarize", "asr", "align", "notes", "transcode"]);
+    assert!(report.complete);
+    assert_eq!(report.asr_hardware, "cpu");
     Ok(())
 }

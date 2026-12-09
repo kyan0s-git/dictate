@@ -2,6 +2,7 @@
 //! the main process. Every stage checkpoints to the store so a crash or kill
 //! resumes from the last completed step.
 
+pub mod energy;
 pub mod engines;
 pub mod models;
 pub mod overlap;

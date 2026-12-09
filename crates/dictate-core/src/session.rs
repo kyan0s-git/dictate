@@ -56,6 +56,10 @@ pub enum SessionState {
     Ready,
     NeedsAttention,
     Recovering,
+    /// Queued but held: waiting for the computer to be plugged in, or set
+    /// aside by the user to process later (the reason is the session's
+    /// `wait:` setting). Stages already done are kept.
+    Waiting,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +78,10 @@ pub enum Transition {
     CrashDetected,
     RecoveryComplete,
     Rerun,
+    /// Hold a queued session (power policy, or "process later").
+    Defer,
+    /// A held session starts processing.
+    Proceed,
 }
 
 impl SessionState {
@@ -96,6 +104,9 @@ impl SessionState {
                 S::Recovering
             }
             (S::Recovering, T::RecoveryComplete) => S::Finalizing,
+            (S::Finalizing | S::Recovering | S::NeedsAttention | S::Ready, T::Defer) => S::Waiting,
+            (S::Waiting, T::Defer) => S::Waiting,
+            (S::Waiting, T::Proceed) => S::Finalizing,
             (from, event) => return Err(DictateError::InvalidTransition { from, event }),
         };
         Ok(next)
@@ -105,7 +116,7 @@ impl SessionState {
     pub fn needs_recovery(self) -> bool {
         matches!(
             self,
-            Self::Recording | Self::Paused | Self::Finalizing | Self::Recovering
+            Self::Recording | Self::Paused | Self::Finalizing | Self::Recovering | Self::Waiting
         )
     }
 
@@ -118,6 +129,7 @@ impl SessionState {
             Self::Ready => "ready",
             Self::NeedsAttention => "needs_attention",
             Self::Recovering => "recovering",
+            Self::Waiting => "waiting",
         }
     }
 
@@ -130,6 +142,7 @@ impl SessionState {
             "ready" => Self::Ready,
             "needs_attention" => Self::NeedsAttention,
             "recovering" => Self::Recovering,
+            "waiting" => Self::Waiting,
             other => return Err(DictateError::Internal(format!("unknown state {other}"))),
         })
     }
@@ -162,6 +175,19 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_session_can_wait_and_then_proceed() -> Result<()> {
+        for from in [S::Finalizing, S::Recovering, S::NeedsAttention, S::Ready] {
+            assert_eq!(from.apply(T::Defer)?, S::Waiting);
+        }
+        assert_eq!(S::Waiting.apply(T::Defer)?, S::Waiting);
+        assert_eq!(S::Waiting.apply(T::Proceed)?, S::Finalizing);
+        assert!(S::Waiting.needs_recovery());
+        assert!(S::Recording.apply(T::Defer).is_err());
+        assert!(S::Finalizing.apply(T::Proceed).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn invalid_transitions_are_rejected() {
         assert!(S::Ready.apply(T::Pause).is_err());
         assert!(S::Idle.apply(T::Stop).is_err());
@@ -177,6 +203,7 @@ mod tests {
             S::Ready,
             S::NeedsAttention,
             S::Recovering,
+            S::Waiting,
         ] {
             assert_eq!(S::parse(s.as_str())?, s);
         }

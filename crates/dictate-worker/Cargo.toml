@@ -33,6 +33,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 ed25519-dalek = "2"
 base64 = "0.22"
+sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
 
 [dev-dependencies]
 tempfile.workspace = true

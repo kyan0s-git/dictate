@@ -3,7 +3,7 @@
 //! the job, which continues from its checkpoint.
 
 use crate::protocol::{read_msg, write_msg, Event, Request, PROTOCOL_VERSION};
-use dictate_core::{DictateError, Result, SessionId, Tier};
+use dictate_core::{DictateError, Profile, Result, SessionId, Tier};
 use std::io::{BufReader, BufWriter};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -14,8 +14,23 @@ pub struct WorkerConfig {
     pub data_dir: PathBuf,
     pub master_key_hex: String,
     pub tier: Tier,
+    /// Threads in the efficient profile.
     pub threads: usize,
+    /// Threads in the low-power profile.
+    pub low_power_threads: usize,
     pub demo_mode: bool,
+    /// The profile the next worker starts with (see [`Supervisor::set_profile`]).
+    pub profile: Profile,
+}
+
+/// How a job ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobEnd {
+    Done {
+        ok: bool,
+    },
+    /// Stopped at a stage boundary because `may_continue` said no.
+    Yielded,
 }
 
 struct Running {
@@ -39,12 +54,25 @@ impl Supervisor {
         }
     }
 
+    pub fn profile(&self) -> Profile {
+        self.cfg.profile
+    }
+
+    /// Use `profile` for the next job. Threads and priority are fixed when
+    /// the worker starts, so a running worker with another profile is shut
+    /// down (between jobs) and the next job starts a new one.
+    pub fn set_profile(&mut self, profile: Profile) {
+        if profile != self.cfg.profile {
+            self.shutdown();
+            self.cfg.profile = profile;
+        }
+    }
+
     fn spawn(&mut self) -> Result<()> {
-        let mut cmd = Command::new(&self.cfg.exe);
+        let mut cmd = worker_command(&self.cfg.exe, self.cfg.profile);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        lower_priority(&mut cmd);
         let mut child = cmd
             .spawn()
             .map_err(|e| DictateError::Internal(format!("spawn worker: {e}")))?;
@@ -68,8 +96,12 @@ impl Supervisor {
                 data_dir: self.cfg.data_dir.to_string_lossy().into_owned(),
                 master_key_hex: self.cfg.master_key_hex.clone(),
                 tier: self.cfg.tier,
-                threads: self.cfg.threads,
+                threads: match self.cfg.profile {
+                    Profile::Efficient => self.cfg.threads,
+                    Profile::LowPower => self.cfg.low_power_threads,
+                },
                 demo_mode: self.cfg.demo_mode,
+                low_power: self.cfg.profile == Profile::LowPower,
             },
         )?;
         match read_msg::<_, Event>(&mut r.stdout)? {
@@ -85,8 +117,14 @@ impl Supervisor {
     }
 
     /// Finalise a session, restarting the worker on crashes. `on_event`
-    /// receives progress events.
-    pub fn finalize(&mut self, id: SessionId, mut on_event: impl FnMut(&Event)) -> Result<bool> {
+    /// receives progress events; `may_continue(next_stage)` is asked at
+    /// every stage boundary.
+    pub fn finalize(
+        &mut self,
+        id: SessionId,
+        mut on_event: impl FnMut(&Event),
+        mut may_continue: impl FnMut(&str) -> bool,
+    ) -> Result<JobEnd> {
         let mut attempt = 0u32;
         loop {
             attempt += 1;
@@ -99,7 +137,7 @@ impl Supervisor {
                     continue;
                 }
             }
-            let outcome = self.run_job(id, &mut on_event);
+            let outcome = self.run_job(id, &mut on_event, &mut may_continue);
             match outcome {
                 Ok(ok) => return Ok(ok),
                 Err(e) => {
@@ -114,7 +152,12 @@ impl Supervisor {
         }
     }
 
-    fn run_job(&mut self, id: SessionId, on_event: &mut impl FnMut(&Event)) -> Result<bool> {
+    fn run_job(
+        &mut self,
+        id: SessionId,
+        on_event: &mut impl FnMut(&Event),
+        may_continue: &mut impl FnMut(&str) -> bool,
+    ) -> Result<JobEnd> {
         let r = self
             .running
             .as_mut()
@@ -123,13 +166,26 @@ impl Supervisor {
         loop {
             match read_msg::<_, Event>(&mut r.stdout)? {
                 None => return Err(DictateError::Internal("worker exited".into())),
-                Some(Event::Finished { session_id, ok, .. }) if session_id == id => {
+                Some(Event::Boundary { session_id, next }) if session_id == id => {
+                    let go = may_continue(&next);
+                    write_msg(&mut r.stdin, &Request::Continue { go })?;
+                }
+                Some(Event::Finished {
+                    session_id,
+                    ok,
+                    yielded,
+                    ..
+                }) if session_id == id => {
+                    if yielded {
+                        return Ok(JobEnd::Yielded);
+                    }
                     on_event(&Event::Finished {
                         session_id,
                         ok,
                         error_code: None,
+                        yielded: false,
                     });
-                    return Ok(ok);
+                    return Ok(JobEnd::Done { ok });
                 }
                 Some(ev) => on_event(&ev),
             }
@@ -163,19 +219,51 @@ fn backoff(attempt: u32) -> Duration {
     Duration::from_secs(1u64 << attempt.saturating_sub(1).min(4))
 }
 
-#[cfg(unix)]
-fn lower_priority(cmd: &mut Command) {
-    // `nice` the worker so capture and UI stay responsive (SPEC §12.2).
-    let exe = cmd.get_program().to_owned();
-    let args: Vec<_> = cmd.get_args().map(|a| a.to_owned()).collect();
-    if std::path::Path::new("/usr/bin/nice").exists() {
-        *cmd = Command::new("/usr/bin/nice");
-        cmd.arg("-n").arg("10").arg(exe).args(args);
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+/// The worker command for `profile`. It runs below normal priority so
+/// capture and the UI stay responsive (SPEC §12.2); in the low-power
+/// profile, on a Mac, under background QoS, which confines it (and the
+/// helpers it starts) to the efficiency cores.
+fn worker_command(exe: &std::path::Path, profile: Profile) -> Command {
+    #[cfg(target_os = "macos")]
+    {
+        let taskpolicy = std::path::Path::new("/usr/sbin/taskpolicy");
+        if profile == Profile::LowPower && taskpolicy.exists() {
+            let mut c = Command::new(taskpolicy);
+            c.arg("-b").arg(exe);
+            return c;
+        }
+    }
+    #[cfg(unix)]
+    {
+        let nice = std::path::Path::new("/usr/bin/nice");
+        if nice.exists() {
+            let level = if profile == Profile::LowPower {
+                "19"
+            } else {
+                "10"
+            };
+            let mut c = Command::new(nice);
+            c.arg("-n").arg(level).arg(exe);
+            return c;
+        }
+        Command::new(exe)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
+        let mut c = Command::new(exe);
+        c.creation_flags(if profile == Profile::LowPower {
+            IDLE_PRIORITY_CLASS
+        } else {
+            BELOW_NORMAL_PRIORITY_CLASS
+        });
+        c
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = profile;
+        Command::new(exe)
     }
 }
-
-#[cfg(not(unix))]
-fn lower_priority(_cmd: &mut Command) {}

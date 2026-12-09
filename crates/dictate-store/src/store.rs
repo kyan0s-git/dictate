@@ -362,7 +362,7 @@ impl Store {
     }
 
     pub fn sessions_needing_recovery(&self) -> Result<Vec<SessionRow>> {
-        self.query_sessions("WHERE s.state IN ('recording','paused','finalizing','recovering') ORDER BY s.created_at", &[])
+        self.query_sessions("WHERE s.state IN ('recording','paused','finalizing','recovering','waiting') ORDER BY s.created_at", &[])
     }
 
     fn query_sessions(&self, tail: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<SessionRow>> {
@@ -572,8 +572,9 @@ impl Store {
         .map_err(db_err)?;
         tx.execute("DELETE FROM session WHERE id=?1", [id.to_string()])
             .map_err(db_err)?;
-        // Per-session settings (template choice, speaker roles).
-        for k in ["template", "roles"] {
+        // Per-session settings (template choice, speaker roles, why it is
+        // waiting, its energy report).
+        for k in ["template", "roles", "wait", "energy"] {
             tx.execute("DELETE FROM setting WHERE key=?1", [format!("{k}:{id}")])
                 .map_err(db_err)?;
         }
@@ -946,6 +947,13 @@ impl Store {
             })
             .optional()
             .map_err(db_err)
+    }
+
+    pub fn delete_setting(&self, key: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM setting WHERE key=?1", [key])
+            .map_err(db_err)?;
+        Ok(())
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
