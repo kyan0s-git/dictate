@@ -461,6 +461,19 @@ pub fn delete_session(state: State<'_, AppState>, id: String) -> Cmd<()> {
     Ok(state.svc()?.delete_session(sid)?)
 }
 
+/// Correct a word or phrase throughout a recording's transcript and notes.
+#[tauri::command]
+pub async fn replace_in_session(
+    state: State<'_, AppState>,
+    id: String,
+    find: String,
+    replace: String,
+    remember: bool,
+) -> Cmd<usize> {
+    let svc = state.svc()?;
+    blocking(move || svc.replace_in_session(parse_id(&id)?, &find, &replace, remember)).await
+}
+
 #[derive(Deserialize)]
 pub struct ExportReq {
     id: String,

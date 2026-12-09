@@ -91,6 +91,7 @@ pub fn run() {
             commands::list_templates,
             commands::rerun,
             commands::delete_session,
+            commands::replace_in_session,
             commands::export_session,
             commands::session_audio,
             commands::list_devices,

@@ -189,6 +189,77 @@ impl Service {
         Ok(ids)
     }
 
+    /// Correct a word or phrase everywhere in a session's transcript and
+    /// notes (saved as an edited version). With `remember`, the correction
+    /// joins the workspace vocabulary so later recordings get it right.
+    pub fn replace_in_session(
+        &self,
+        id: SessionId,
+        find: &str,
+        replace: &str,
+        remember: bool,
+    ) -> Result<usize> {
+        let mut st = self.store()?;
+        let Some((_, mut doc)) = st.latest_transcript(id)? else {
+            return Err(DictateError::NotFound("transcript".into()));
+        };
+        let mut n = doc.replace_phrase(find, replace);
+        if n > 0 {
+            st.save_transcript(id, TranscriptKind::Edited, &doc)?;
+        }
+        if let Some(note) = st.latest_note(id)? {
+            if let Ok(mut nd) = serde_json::from_value::<dictate_llm::notes::NoteDoc>(note.body) {
+                let fix = |t: &mut String| {
+                    let (out, k) = dictate_core::transcript::replace_in_text(t, find, replace);
+                    *t = out;
+                    k
+                };
+                let mut k = fix(&mut nd.summary);
+                if let Some(t) = nd.title.as_mut() {
+                    k += fix(t);
+                }
+                for sec in &mut nd.sections {
+                    for it in &mut sec.items {
+                        k += fix(&mut it.text);
+                    }
+                }
+                if k > 0 {
+                    let items: Vec<dictate_store::NoteItemRow> = nd
+                        .sections
+                        .iter()
+                        .flat_map(|s| {
+                            s.items.iter().map(|i| dictate_store::NoteItemRow {
+                                kind: s.key.clone(),
+                                text: i.text.clone(),
+                                citations: i.citations.clone(),
+                                verified: i.verified,
+                            })
+                        })
+                        .collect();
+                    let body = serde_json::to_value(&nd)
+                        .map_err(|e| DictateError::Internal(e.to_string()))?;
+                    st.save_note(id, &note.template, &note.model_id, &body, &items)?;
+                    n += k;
+                }
+            }
+        }
+        if remember && !replace.trim().is_empty() {
+            let ws = st.session(id)?.workspace_id;
+            let k = format!("vocab:{ws}");
+            let cur = st.setting(&k)?.unwrap_or_default();
+            if !cur.lines().any(|l| l.trim() == replace.trim()) {
+                let sep = if cur.is_empty() || cur.ends_with('\n') {
+                    ""
+                } else {
+                    "\n"
+                };
+                st.set_setting(&k, &format!("{cur}{sep}{}", replace.trim()))?;
+            }
+        }
+        st.audit("user", "transcript.replace", &id.to_string())?;
+        Ok(n)
+    }
+
     pub fn detail(&self, id: SessionId) -> Result<SessionDetail> {
         let store = self.store()?;
         let session = store.session(id)?;
@@ -452,6 +523,77 @@ mod tests {
         assert!(
             svc.delete_workspace(&gone.1, None).is_err(),
             "last one stays"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_correction_fixes_transcript_and_notes_and_is_remembered() -> Result<()> {
+        use dictate_core::transcript::{Segment, TranscriptDoc, Word};
+        let dir = tempfile::tempdir()?;
+        let svc = Service::open(AppPaths::new(dir.path()), Key::generate())?;
+        let (id, ws) = {
+            let st = svc.store()?;
+            let ws = st.ensure_default_workspace()?;
+            (
+                st.create_session(&ws.id, "Talk", SessionSource::Import)?.id,
+                ws.id,
+            )
+        };
+        let doc = TranscriptDoc {
+            segments: vec![Segment {
+                id: 0,
+                speaker: None,
+                start_ms: 0,
+                end_ms: 300,
+                words: vec![
+                    Word::new("The", 0, 100, 0.9),
+                    Word::new("IEA", 100, 200, 0.9),
+                    Word::new("inspects.", 200, 300, 0.9),
+                ],
+            }],
+            ..Default::default()
+        };
+        let note = dictate_llm::notes::NoteDoc {
+            template: "meeting".into(),
+            title: Some("IEA visit".into()),
+            summary: "The IEA came.".into(),
+            sections: vec![],
+            generator: "extractive".into(),
+            dropped_unsupported: 0,
+            summary_dropped: 0,
+        };
+        {
+            let mut st = svc.store()?;
+            st.save_transcript(id, TranscriptKind::Final, &doc)?;
+            st.save_note(
+                id,
+                "meeting",
+                "extractive",
+                &serde_json::to_value(&note).map_err(|e| DictateError::Internal(e.to_string()))?,
+                &[],
+            )?;
+            st.set_setting(&format!("vocab:{ws}"), "Okafor")?;
+        }
+        assert_eq!(svc.replace_in_session(id, "iea", "IAEA", true)?, 3);
+        let det = svc.detail(id)?;
+        assert_eq!(det.transcript_kind, Some(TranscriptKind::Edited));
+        let t = det.transcript.map(|d| d.segments[0].text());
+        assert_eq!(t.as_deref(), Some("The IAEA inspects."));
+        let body = svc.store()?.latest_note(id)?.map(|n| n.body);
+        assert_eq!(
+            body.as_ref().and_then(|b| b["summary"].as_str()),
+            Some("The IAEA came.")
+        );
+        assert_eq!(
+            svc.store()?.setting(&format!("vocab:{ws}"))?.as_deref(),
+            Some("Okafor\nIAEA")
+        );
+        // Remembering twice does not add it twice.
+        svc.replace_in_session(id, "nothing", "IAEA", true)?;
+        assert_eq!(
+            svc.store()?.setting(&format!("vocab:{ws}"))?.as_deref(),
+            Some("Okafor\nIAEA")
         );
         Ok(())
     }

@@ -116,6 +116,7 @@ export const api = {
   deleteWorkspace: (workspaceId: string, moveTo?: string) => invoke<void>("delete_workspace", { workspaceId, moveTo }),
   moveSessions: (ids: string[], workspaceId: string) => invoke<void>("move_sessions", { ids, workspaceId }),
   deleteSessions: (ids: string[]) => invoke<void>("delete_sessions", { ids }),
+  replaceInSession: (id: string, find: string, replace: string, remember: boolean) => invoke<number>("replace_in_session", { id, find, replace, remember }),
   setWorkspacePolicy: (workspaceId: string, policy: Policy) => invoke<void>("set_workspace_policy", { workspaceId, policy }),
   listSessions: (workspaceId?: string) => invoke<SessionRow[]>("list_sessions", { workspaceId }),
   sessionDetail: (id: string) => invoke<SessionDetail>("session_detail", { id }),

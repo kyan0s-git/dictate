@@ -103,9 +103,135 @@ pub struct TranscriptDoc {
     pub gaps: Vec<(u64, u64)>,
 }
 
+fn word_key(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric() || *c == '\'')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Replace the phrase `find` in running text, as whole words ignoring case
+/// and punctuation between them (for notes, which are plain text).
+pub fn replace_in_text(text: &str, find: &str, replace: &str) -> (String, usize) {
+    let mut doc = TranscriptDoc {
+        segments: vec![Segment {
+            id: 0,
+            speaker: None,
+            start_ms: 0,
+            end_ms: 0,
+            words: text.split(' ').map(|w| Word::new(w, 0, 0, 1.0)).collect(),
+        }],
+        ..Default::default()
+    };
+    let n = doc.replace_phrase(find, replace);
+    if n == 0 {
+        return (text.to_string(), 0);
+    }
+    (doc.segments[0].text(), n)
+}
+
+impl TranscriptDoc {
+    /// Replace every occurrence of the phrase `find` (whole words, ignoring
+    /// case and punctuation) with `replace`. A replaced phrase becomes one
+    /// word spanning the same time and keeps the last word's trailing
+    /// punctuation. Returns the number of replacements.
+    pub fn replace_phrase(&mut self, find: &str, replace: &str) -> usize {
+        let needle: Vec<String> = find
+            .split_whitespace()
+            .map(word_key)
+            .filter(|k| !k.is_empty())
+            .collect();
+        let replace = replace.trim();
+        if needle.is_empty() || replace.is_empty() {
+            return 0;
+        }
+        let n = needle.len();
+        let mut count = 0;
+        for seg in &mut self.segments {
+            let mut i = 0;
+            while i + n <= seg.words.len() {
+                let hit = seg.words[i..i + n]
+                    .iter()
+                    .zip(&needle)
+                    .all(|(w, k)| word_key(&w.text) == *k);
+                if !hit {
+                    i += 1;
+                    continue;
+                }
+                let last = &seg.words[i + n - 1].text;
+                let trailing: String = {
+                    let t: Vec<char> = last
+                        .chars()
+                        .rev()
+                        .take_while(|c| c.is_ascii_punctuation() && *c != '\'')
+                        .collect();
+                    t.into_iter().rev().collect()
+                };
+                let leading: String = seg.words[i]
+                    .text
+                    .chars()
+                    .take_while(|c| c.is_ascii_punctuation() && *c != '\'')
+                    .collect();
+                let mut w = seg.words[i].clone();
+                w.text = format!("{leading}{replace}{trailing}");
+                w.end_ms = seg.words[i + n - 1].end_ms;
+                w.confidence = 1.0;
+                seg.words.splice(i..i + n, std::iter::once(w));
+                count += 1;
+                i += 1;
+            }
+        }
+        count
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phrases_are_replaced_as_whole_words_keeping_punctuation() {
+        let words = |t: &str| {
+            t.split(' ')
+                .enumerate()
+                .map(|(i, w)| Word::new(w, i as u64 * 100, i as u64 * 100 + 90, 0.9))
+                .collect::<Vec<_>>()
+        };
+        let mut doc = TranscriptDoc {
+            segments: vec![
+                Segment {
+                    id: 0,
+                    speaker: None,
+                    start_ms: 0,
+                    end_ms: 900,
+                    words: words("The IEA said (IEA) the idea, iea."),
+                },
+                Segment {
+                    id: 1,
+                    speaker: None,
+                    start_ms: 1000,
+                    end_ms: 1900,
+                    words: words("ask doctor oak a for it"),
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(doc.replace_phrase("IEA", "IAEA"), 3);
+        assert_eq!(
+            doc.segments[0].text(),
+            "The IAEA said (IAEA) the idea, IAEA."
+        );
+        assert_eq!(doc.replace_phrase("doctor oak a for", "Dr. Okafor"), 1);
+        assert_eq!(doc.segments[1].text(), "ask Dr. Okafor it");
+        let w = &doc.segments[1].words[1];
+        assert_eq!((w.start_ms, w.end_ms), (100, 490));
+        assert_eq!(doc.replace_phrase("  ", "x"), 0);
+        assert_eq!(
+            replace_in_text("Ask the IEA, then the IEA's staff.", "iea", "IAEA"),
+            ("Ask the IAEA, then the IEA's staff.".to_string(), 1)
+        );
+        assert_eq!(doc.replace_phrase("nothing here", "x"), 0);
+    }
 
     #[test]
     fn segment_text_joins_punctuation() {

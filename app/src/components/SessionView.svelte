@@ -106,6 +106,34 @@
     }
   }
 
+  // ---- correcting a word everywhere ---------------------------------------
+  let fixing = $state(false);
+  let fixFind = $state("");
+  let fixReplace = $state("");
+  let fixRemember = $state(true);
+
+  function openFix() {
+    const sel = window.getSelection()?.toString().trim() ?? "";
+    fixFind = sel.length > 0 && sel.length < 60 ? sel : "";
+    fixReplace = "";
+    fixing = true;
+  }
+
+  async function applyFix(e: SubmitEvent) {
+    e.preventDefault();
+    if (!fixFind.trim() || !fixReplace.trim()) return;
+    try {
+      const n = await api.replaceInSession(id, fixFind, fixReplace, fixRemember);
+      app.notify(n === 0 ? `"${fixFind}" was not found.` : `Replaced ${plural(n, "time")}.${fixRemember ? " Remembered for this workspace." : ""}`);
+      if (n > 0) {
+        fixing = false;
+        await load();
+      }
+    } catch (err) {
+      app.notify(errText(err), "error");
+    }
+  }
+
   function nudge(secs: number) {
     if (!audioEl) return;
     audioEl.currentTime = Math.max(0, Math.min(audioEl.duration || Infinity, audioEl.currentTime + secs));
@@ -405,7 +433,20 @@
     {#if tab === "transcript" && d.transcript}
       <span class="small muted">{d.transcript.model_ids.join(", ")}</span>
     {/if}
+    {#if d.transcript}
+      <button class="ghost sm" onclick={openFix} disabled={busy} aria-expanded={fixing} title="Correct a word everywhere in this recording"><Icon name="pencil" />Correct a word</button>
+    {/if}
   </div>
+
+  {#if fixing}
+    <form class="panel fixbar" onsubmit={applyFix}>
+      <label>Wrong<input bind:value={fixFind} placeholder="IEA" required /></label>
+      <label>Right<input bind:value={fixReplace} placeholder="IAEA" required /></label>
+      <label class="inline small"><input type="checkbox" bind:checked={fixRemember} /> Remember for {app.workspace?.name ?? "this workspace"}</label>
+      <div class="row"><button class="primary" type="submit">Replace all</button><button type="button" class="ghost" onclick={() => (fixing = false)}>Cancel</button></div>
+      <p class="hint small">Fixes the transcript and notes of this recording. Remembered words are used to correct future recordings in this workspace (Settings → Vocabulary).</p>
+    </form>
+  {/if}
 
   {#if tab === "notes"}
     <div class="panel sheet" role="tabpanel">
@@ -491,6 +532,9 @@
   .tags { width: 280px; height: 28px; }
   select.sm { height: 28px; font-size: 13px; }
 
+  .fixbar { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 16px; margin-bottom: 24px; }
+  .fixbar label:not(.inline) { display: flex; flex-direction: column; gap: 4px; width: 180px; }
+  .fixbar .hint { flex-basis: 100%; margin: 0; }
   .player { display: flex; align-items: center; gap: 16px; margin-bottom: 24px; }
   .player audio { flex: 1; min-width: 0; }
   .player label { white-space: nowrap; }
