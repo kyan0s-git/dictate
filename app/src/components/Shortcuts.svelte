@@ -22,7 +22,7 @@
       <dl>
         {#each list as s (s.keys + s.group)}
           <dt>{s.label}</dt>
-          <dd><kbd>{keyLabel(s.keys)}</kbd></dd>
+          <dd>{#each s.keys.split("|") as k, i (k)}{#if i > 0}<span class="or">or</span>{/if}<kbd>{keyLabel(k)}</kbd>{/each}</dd>
         {/each}
       </dl>
     </section>
@@ -39,5 +39,6 @@
   dl { display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; margin: 0; }
   dt { color: var(--text-2); }
   dd { margin: 0; text-align: right; }
+  .or { margin: 0 6px; color: var(--muted); font-size: 12px; }
   kbd { font: 500 12px/20px var(--font-ui); padding: 0 6px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 4px; background: var(--raised); color: var(--text); }
 </style>

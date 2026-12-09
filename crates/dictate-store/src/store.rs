@@ -664,7 +664,7 @@ impl Store {
             .map_err(db_err)?;
         // Per-session settings (template choice, speaker roles, why it is
         // waiting, its energy report).
-        for k in ["template", "roles", "wait", "energy", "synced"] {
+        for k in ["template", "roles", "wait", "energy", "synced", "speakers"] {
             tx.execute("DELETE FROM setting WHERE key=?1", [format!("{k}:{id}")])
                 .map_err(db_err)?;
         }

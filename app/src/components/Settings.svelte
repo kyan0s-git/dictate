@@ -21,6 +21,7 @@
     ["vocab", "Vocabulary"],
     ["storage", "Storage"],
     ["sync", "Sync to folder"],
+    ["advanced", "Advanced"],
     ["updates", "Updates"],
     ["audit", "Audit log"],
     ["about", "About & licences"],
@@ -34,6 +35,12 @@
   let language = $state("en");
   let liveCaptions = $state(true);
   let demo = $state(false);
+  let defaultTemplate = $state("auto");
+  let removeFillers = $state(false);
+  let templates = $state<[string, string][]>([]);
+  // advanced
+  let maxThreads = $state("");
+  const cores = typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 8 : 8;
   // power
   let power = $state<PowerInfo | null>(null);
   let onBattery = $state<BatterySetting>("efficient");
@@ -65,7 +72,7 @@
 
   async function loadAll() {
     catalog = await api.modelsCatalog();
-    const s = await api.getSettings(["tier", "language", "live_captions", "demo_mode", "opus_quality", "keep_lossless", "power_on_battery", "auto_process", "listen_cleanup", "sync_dir", "sync_git", "sync_push", `vocab:${app.workspaceId}`]);
+    const s = await api.getSettings(["tier", "language", "live_captions", "demo_mode", "opus_quality", "keep_lossless", "power_on_battery", "auto_process", "listen_cleanup", "sync_dir", "sync_git", "sync_push", "default_template", "remove_fillers", "max_threads", `vocab:${app.workspaceId}`]);
     onBattery = (s.power_on_battery as BatterySetting | null) ?? "efficient";
     autoProcess = s.auto_process !== "false";
     power = await api.powerStatus().catch(() => null);
@@ -78,6 +85,10 @@
     listenCleanup = s.listen_cleanup !== "false";
     vocab = s[`vocab:${app.workspaceId}`] ?? "";
     syncDir = s.sync_dir ?? "";
+    defaultTemplate = s.default_template || "auto";
+    removeFillers = s.remove_fillers === "true";
+    maxThreads = s.max_threads ?? "";
+    templates = await api.listTemplates();
     syncGit = s.sync_git === "true";
     syncPush = s.sync_push === "true";
     policy = app.workspace ? { ...app.workspace.policy } : null;
@@ -261,6 +272,14 @@
           {/each}
         </div>
       </fieldset>
+      <fieldset class="appearance">
+        <legend>Text size</legend>
+        <div class="seg" role="radiogroup" aria-label="Text size">
+          {#each [["small", "Small"], ["medium", "Medium"], ["large", "Large"]] as [v, label] (v)}
+            <button role="radio" aria-checked={theme.size === v} class:on={theme.size === v} onclick={() => theme.setSize(v as "small" | "medium" | "large")}>{label}</button>
+          {/each}
+        </div>
+      </fieldset>
       <label>Performance tier
         <select bind:value={tier} onchange={saveTier}>
           <option value="">Automatic ({app.status?.tier})</option>
@@ -281,6 +300,13 @@
           <option value="pl">Polish</option>
         </select>
       </label>
+      <label>Notes template
+        <select bind:value={defaultTemplate} onchange={() => set("default_template", defaultTemplate)}>
+          <option value="auto">By workspace type (lecture for courses, meeting otherwise)</option>
+          {#each templates as [tid, name] (tid)}<option value={tid}>{name}</option>{/each}
+        </select>
+      </label>
+      <label class="inline"><input type="checkbox" bind:checked={removeFillers} onchange={() => set("remove_fillers", String(removeFillers))} /> Remove filler words (um, uh, erm) from transcripts</label>
       <label class="inline"><input type="checkbox" bind:checked={liveCaptions} onchange={() => set("live_captions", String(liveCaptions))} /> Live captions while recording</label>
       <label class="inline"><input type="checkbox" bind:checked={demo} onchange={() => set("demo_mode", String(demo))} /> Demo mode (placeholder recognizer when no models are installed)</label>
     {:else if current === "power"}
@@ -339,7 +365,7 @@
       </label>
       <label class="inline"><input type="checkbox" bind:checked={keepLossless} onchange={() => set("keep_lossless", String(keepLossless))} /> Also keep the lossless original (~115 MB/hour)</label>
       <label class="inline"><input type="checkbox" bind:checked={listenCleanup} onchange={() => set("listen_cleanup", String(listenCleanup))} /> Make a cleaned-up copy for listening</label>
-      <p class="hint">Takes out rumble, typing and room noise, and brings quiet or distant speakers up to an even level. The transcript always uses the original. Adds about a fifth to storage.</p>
+      <p class="field-note">Takes out rumble, typing and room noise, and brings quiet or distant speakers up to an even level. The transcript always uses the original. Adds about a fifth to storage.</p>
       <div><button onclick={backup}>Back up library now</button></div>
       <p class="muted small">Backups are encrypted with the same key as your library.</p>
     {:else if current === "sync"}
@@ -355,11 +381,21 @@
         {#if syncGit}
           <label class="inline"><input type="checkbox" bind:checked={syncPush} onchange={() => set("sync_push", String(syncPush))} /> Push after committing</label>
         {/if}
-        <p class="hint">One file per recording, in a folder per workspace, named by date and title, with the title, date, duration, workspace and tags in the front matter. Only these files are committed; the rest of the repository is left alone. Deleting a recording here does not delete its note there.</p>
+        <p class="field-note">One file per recording, in a folder per workspace, named by date and title, with the title, date, duration, workspace and tags in the front matter. Only these files are committed; the rest of the repository is left alone. Deleting a recording here does not delete its note there.</p>
       {:else}
         <div><button class="primary" onclick={chooseSyncDir}>Choose a folder</button></div>
       {/if}
       <p class="field-note">Notes in this folder are not encrypted: anything that can read the folder, including cloud sync, can read them. Workspace redaction settings still apply.</p>
+    {:else if current === "advanced"}
+      <h2>Advanced</h2>
+      <label>Processing threads
+        <select bind:value={maxThreads} onchange={() => set("max_threads", maxThreads)}>
+          <option value="">Automatic (performance cores, up to 8)</option>
+          {#each Array.from({ length: Math.min(cores, 16) }, (_, i) => i + 1) as n (n)}<option value={String(n)}>At most {n}</option>{/each}
+        </select>
+      </label>
+      <p class="field-note">Fewer threads keep the computer cooler and quieter while a recording is processed; it takes longer. The battery settings are under Power.</p>
+      <p class="field-note">Changes apply to the next recording processed.</p>
     {:else if current === "updates"}
       <h2>Updates</h2>
       <p class="secondary">You have version {app.status?.version}. Updates are signed, and one that fails verification is never installed.</p>

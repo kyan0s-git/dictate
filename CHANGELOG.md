@@ -2,6 +2,39 @@
 
 All notable changes to Dictate. Generated from conventional commits by scripts/bump-version.mjs.
 
+## 0.3.0
+
+### Features
+
+- **Battery-aware processing.**
+  - Settings → Power picks what happens on battery: process efficiently (default), use only the low-power cores, or wait until the computer is plugged in. Plugged in, processing always runs at full speed.
+  - A recording can be set aside with "Process later" and started any time with "Process now". Waiting recordings show why they wait.
+  - Processing pauses and resumes at the end of a step (finding speakers, transcription, alignment, notes, storage) without redoing finished steps.
+  - Each recording shows how long processing took, the CPU time it used, and whether transcription ran on the Neural Engine or the CPU.
+  - Processing uses the performance cores (at most 8) instead of every core, and the low-power profile runs at background priority (`taskpolicy -b` on macOS).
+- **Neural Engine transcription on Apple Silicon.** A Swift helper runs Parakeet through Core ML (FluidAudio) on the Neural Engine, and the CPU takes over if it fails. Install `parakeet-tdt-0.6b-v3-coreml` in Settings → Models. `scripts/mac-check.sh` measures it against the CPU path; it has not yet been run on a Mac.
+- **Cleaner playback.** Each recording gets a cleaned-up listening copy: rumble removed, typing, fans and room noise reduced by the GTCRN denoiser, quiet or far-away speakers brought up to an even level and sudden loud sounds limited. The player has a "Clean up audio" switch; transcription always uses the original.
+- **Fewer wrong words.**
+  - Vocabulary acronyms are fixed whatever the recogniser's confidence: "IEA" becomes IAEA, "I A E A" and "i. a. e. a." are joined, and capitalisation is applied ("iphone" → iPhone).
+  - "Correct a word" replaces a word or phrase throughout a recording's transcript and notes, and can add it to the workspace vocabulary for later recordings.
+  - Optional removal of filler words (um, uh, erm), keeping punctuation and capitals intact.
+  - Tell Dictate how many people speak when it guessed wrong; speakers are found again.
+- **Library management.** Rename and retype workspaces, delete them (moving their recordings to another workspace or deleting them), move a recording between workspaces (its retention follows), and select several recordings to move, set aside or delete.
+- **Sync to a notes folder.** Choose a folder (an Obsidian vault, a Logseq graph, a notes repository) and every finished recording is kept there as a Markdown note with front matter, in a folder per workspace. Notes follow renames, tags, corrections and moves. When the folder is a Git repository, Dictate commits only its own files, and can push.
+- **Keyboard shortcuts.** Cmd/Ctrl+Shift+R starts or stops a recording from any app. In the app: new recording, search, import, library, settings, switching workspaces, pause, bookmark, stop, play, skip. Press ? for the list.
+- **More settings.** Default notes template, text size, a cap on processing threads, whether to process recordings as soon as they stop, and whether to make the listening copy.
+
+### Fixes
+
+- The "Compact" audio quality setting was ignored and recordings were stored at Standard quality.
+
+### Known limitations
+
+- The Neural Engine helper and the macOS power readings have not been run on a Mac yet; run `scripts/mac-check.sh`.
+- In-app energy figures are CPU time, not watts; `scripts/mac-check.sh` samples chip power with `powermetrics`.
+- Processing pauses only between steps, so a long transcription step finishes before a pause takes effect.
+- Notes synced to a folder are not encrypted, and deleting a recording does not delete its synced note.
+
 ## 0.2.0
 
 ### Features

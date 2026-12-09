@@ -108,6 +108,51 @@ pub fn load_audio(paths: &AppPaths, key: &Key, id: SessionId) -> Result<Vec<Vec<
     Ok(chans)
 }
 
+/// Hesitations dropped by the "remove filler words" setting. Words that
+/// carry meaning ("mhm" for yes, "like", "you know") are kept.
+const FILLERS: &[&str] = &["um", "umm", "uh", "uhh", "uhm", "erm", "er", "hmm", "ah"];
+
+/// Drop filler words. Punctuation they carried moves to the word before,
+/// and a capital they had moves to the word after, so sentences stay intact.
+pub fn remove_fillers(words: &mut Vec<Word>) {
+    let mut out: Vec<Word> = Vec::with_capacity(words.len());
+    let mut capitalise_next = false;
+    for mut w in std::mem::take(words) {
+        let core: String = w
+            .text
+            .chars()
+            .filter(|c| c.is_alphabetic())
+            .flat_map(char::to_lowercase)
+            .collect();
+        if FILLERS.contains(&core.as_str()) {
+            let end: String = w
+                .text
+                .chars()
+                .rev()
+                .take_while(|c| matches!(c, '.' | '?' | '!'))
+                .collect();
+            if let Some(prev) = out.last_mut() {
+                // "safe, um." → "safe."; "the, uh, reactor" → "the reactor".
+                if !end.is_empty() || (w.text.ends_with(',') && prev.text.ends_with(',')) {
+                    let trimmed = prev.text.trim_end_matches([',', ';', ':']).to_string();
+                    prev.text = trimmed + &end;
+                }
+            }
+            capitalise_next |= w.text.starts_with(char::is_uppercase) || !end.is_empty();
+            continue;
+        }
+        if capitalise_next {
+            let mut c = w.text.chars();
+            if let Some(f) = c.next() {
+                w.text = f.to_uppercase().collect::<String>() + c.as_str();
+            }
+            capitalise_next = false;
+        }
+        out.push(w);
+    }
+    *words = out;
+}
+
 /// Average the channels into one track.
 pub fn mix_down(chans: &[Vec<f32>]) -> Vec<f32> {
     let len = chans.iter().map(Vec::len).max().unwrap_or(0);
@@ -364,8 +409,14 @@ fn run_stages(
             let t_diar = Instant::now();
             store.upsert_job(id, "diarize", JobStatus::Running, None, None)?;
             sink.progress("diarize", 0, 1);
+            // The user can say how many people speak (session page).
+            let num_speakers = store
+                .setting(&format!("speakers:{id}"))?
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|n| (1..=20).contains(n));
             let opts = DiarizeOptions {
                 keep_overlaps: engines.extractor.is_some(),
+                num_speakers,
                 ..Default::default()
             };
             let res = (|| -> Result<DiarCheckpoint> {
@@ -562,6 +613,9 @@ fn run_stages(
         .unwrap_or_default();
     let template_id = store
         .setting(&format!("template:{id}"))?
+        .or(store
+            .setting("default_template")?
+            .filter(|t| !t.is_empty() && t != "auto"))
         .unwrap_or_else(|| {
             if ws_kind == "course" {
                 "lecture".into()
@@ -653,6 +707,9 @@ fn run_stages(
         if !vocab_terms.is_empty() {
             let n = Vocabulary::new(&vocab_terms).correct(&mut words, 0.6);
             tracing::info!(n, "vocabulary corrections");
+        }
+        if store.setting("remove_fillers")?.as_deref() == Some("true") {
+            remove_fillers(&mut words);
         }
         unweave_overlaps(&mut words);
         let segments = build_segments(words, SegmentationOptions::default());
@@ -831,4 +888,21 @@ pub fn reset_stages(store: &Store, id: SessionId, from: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filler_words_go_and_sentences_stay_intact() {
+        let mut w: Vec<Word> = "Um, so the, uh, reactor is safe, um. Uh what next? Mhm."
+            .split(' ')
+            .enumerate()
+            .map(|(i, t)| Word::new(t, i as u64 * 100, i as u64 * 100 + 90, 0.9))
+            .collect();
+        remove_fillers(&mut w);
+        let t: Vec<&str> = w.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(t.join(" "), "So the reactor is safe. What next? Mhm.");
+    }
 }

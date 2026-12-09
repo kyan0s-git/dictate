@@ -24,9 +24,18 @@
   const progress = $derived(app.progress[id]);
   const energy = $derived(d?.energy?.complete ? d.energy : null);
   // The library list follows queue events; reload when this session moves.
+  // Only a change in the row triggers a reload, so a detail that disagrees
+  // with the row (a stale field) cannot reload forever.
+  let seenRow = "";
   $effect(() => {
     const row = app.sessions.find((s) => s.id === id);
-    if (row && d && (row.state !== d.session.state || row.wait !== d.wait)) void load();
+    if (!row || !d) return;
+    const key = `${row.state}|${row.wait ?? ""}`;
+    if (key === seenRow) return;
+    const first = seenRow === "";
+    seenRow = key;
+    const wait = d.session.state === "waiting" ? (d.wait ?? "") : "";
+    if (!first || row.state !== d.session.state || (row.wait ?? "") !== wait) void load();
   });
 
   async function processNow() {
@@ -230,6 +239,25 @@
     }
   }
 
+  // How many people speak: "" = let Dictate work it out.
+  let speakerCount = $state("");
+  $effect(() => {
+    void api.getSettings([`speakers:${id}`]).then((s) => (speakerCount = s[`speakers:${id}`] ?? ""));
+  });
+
+  async function changeSpeakers(e: Event) {
+    const v = (e.target as HTMLSelectElement).value;
+    try {
+      await api.setSetting(`speakers:${id}`, v);
+      speakerCount = v;
+      await api.rerun(id, "diarize");
+      await load();
+      app.notify("Finding speakers again…");
+    } catch (err) {
+      app.notify(errText(err), "error");
+    }
+  }
+
   async function retry(from: string) {
     try {
       await api.rerun(id, from);
@@ -398,7 +426,7 @@
     {#if energy}
       <dt>Processing</dt>
       <dd class="energy">
-        <span>{duration(energy.stages.reduce((a, s) => a + s.wall_ms, 0))} · {duration(energy.stages.reduce((a, s) => a + s.cpu_ms, 0))} CPU · {energy.asr_hardware === "neural_engine" ? "Neural Engine" : "CPU"}{energy.profile === "low_power" ? " · low power" : ""}</span>
+        <span>Took {duration(energy.stages.reduce((a, s) => a + s.wall_ms, 0))}, using {duration(energy.stages.reduce((a, s) => a + s.cpu_ms, 0))} of CPU time; transcribed on {energy.asr_hardware === "neural_engine" ? "the Neural Engine" : "the CPU"}{energy.profile === "low_power" ? ", low-power cores" : ""}</span>
         {#if energy.asr_note}<span class="hint">{energy.asr_note}</span>{/if}
       </dd>
     {/if}
@@ -431,7 +459,13 @@
       </label>
     {/if}
     {#if tab === "transcript" && d.transcript}
-      <span class="small muted">{d.transcript.model_ids.join(", ")}</span>
+      <span class="small muted model-id">{d.transcript.model_ids.join(", ")}</span>
+      <label class="inline small template">Speakers
+        <select class="sm" value={speakerCount} onchange={changeSpeakers} disabled={busy} title="Tell Dictate how many people speak if it guessed wrong">
+          <option value="">Automatic</option>
+          {#each [1, 2, 3, 4, 5, 6, 7, 8, 10, 12] as n (n)}<option value={String(n)}>{n}</option>{/each}
+        </select>
+      </label>
     {/if}
     {#if d.transcript}
       <button class="ghost sm" onclick={openFix} disabled={busy} aria-expanded={fixing} title="Correct a word everywhere in this recording"><Icon name="pencil" />Correct a word</button>
@@ -520,7 +554,8 @@
   .notice { display: flex; flex-direction: column; gap: 8px; padding: 16px 20px; margin-bottom: 24px; }
   .row-notice { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 16px; }
   .row-notice p { margin: 4px 0 0; }
-  .energy { display: flex; flex-direction: column; gap: 2px; }
+  dd.energy { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .energy > span { white-space: pre-wrap; }
 
   .facts { display: grid; grid-template-columns: 96px 1fr; gap: 12px 16px; align-items: center; margin: 0 0 24px; }
   dt { color: var(--muted); font-size: 13px; }
@@ -532,6 +567,7 @@
   .tags { width: 280px; height: 28px; }
   select.sm { height: 28px; font-size: 13px; }
 
+  .model-id { margin-right: 12px; }
   .fixbar { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 16px; margin-bottom: 24px; }
   .fixbar label:not(.inline) { display: flex; flex-direction: column; gap: 4px; width: 180px; }
   .fixbar .hint { flex-basis: 100%; margin: 0; }

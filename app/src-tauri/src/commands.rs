@@ -156,13 +156,20 @@ pub async fn sync_now(state: State<'_, AppState>) -> Cmd<dictate_service::sync::
 fn restart_queue(app: &AppHandle, state: &AppState, enqueue: &[SessionId]) -> Result<()> {
     let svc = state.svc()?;
     let profile = state.profile()?;
+    // Settings → Advanced can cap the processing threads.
+    let cap = svc
+        .store()?
+        .setting("max_threads")?
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(usize::MAX);
     let cfg = WorkerConfig {
         exe: AppState::worker_exe()?,
         data_dir: state.data_dir.clone(),
         master_key_hex: hex::encode(svc.master().as_bytes()),
         tier: state.tier()?,
-        threads: profile.perf_threads(false),
-        low_power_threads: profile.low_power_threads(),
+        threads: profile.perf_threads(false).min(cap),
+        low_power_threads: profile.low_power_threads().min(cap),
         demo_mode: state.demo_mode(),
         profile: dictate_core::Profile::Efficient,
     };
@@ -1021,10 +1028,13 @@ const SETTINGS: &[&str] = &[
     "sync_dir",
     "sync_git",
     "sync_push",
+    "default_template",
+    "remove_fillers",
+    "max_threads",
 ];
 
 fn setting_allowed(k: &str) -> bool {
-    SETTINGS.contains(&k) || k.starts_with("vocab:")
+    SETTINGS.contains(&k) || k.starts_with("vocab:") || k.starts_with("speakers:")
 }
 
 #[tauri::command]
@@ -1058,7 +1068,7 @@ pub fn set_setting(
         st.set_setting(&key, &value)?;
         st.audit("user", "setting.change", &key)?;
     }
-    if key == "demo_mode" || key == "tier" {
+    if key == "demo_mode" || key == "tier" || key == "max_threads" {
         restart_queue(&app, &state, &[])?;
     } else if key == "power_on_battery" {
         if let Some(q) = lock(&state.queue)?.as_ref() {

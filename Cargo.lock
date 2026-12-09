@@ -1255,7 +1255,7 @@ dependencies = [
 
 [[package]]
 name = "dictate-align"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "dictate-core",
  "proptest",
@@ -1264,7 +1264,7 @@ dependencies = [
 
 [[package]]
 name = "dictate-app"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "dictate-asr",
  "dictate-bench",
@@ -1290,7 +1290,7 @@ dependencies = [
 
 [[package]]
 name = "dictate-asr"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "dictate-align",
  "dictate-core",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "dictate-audio"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "claxon",
  "cpal",
@@ -1323,7 +1323,7 @@ dependencies = [
 
 [[package]]
 name = "dictate-bench"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "dictate-align",
  "dictate-core",
@@ -1334,7 +1334,7 @@ dependencies = [
 
 [[package]]
 name = "dictate-core"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -1343,7 +1343,7 @@ dependencies = [
 
 [[package]]
 name = "dictate-crypto"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "argon2",
  "blake3",
@@ -1359,7 +1359,7 @@ dependencies = [
 
 [[package]]
 name = "dictate-diar"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "dictate-align",
  "dictate-core",
@@ -1369,7 +1369,7 @@ dependencies = [
 
 [[package]]
 name = "dictate-llm"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "dictate-core",
  "llama-cpp-2",
@@ -1380,7 +1380,7 @@ dependencies = [
 
 [[package]]
 name = "dictate-llm-host"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "dictate-core",
  "dictate-llm",
@@ -1388,7 +1388,7 @@ dependencies = [
 
 [[package]]
 name = "dictate-service"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "bzip2 0.6.1",
  "chrono",
@@ -1417,7 +1417,7 @@ dependencies = [
 
 [[package]]
 name = "dictate-store"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "dictate-core",
  "dictate-crypto",
@@ -1433,7 +1433,7 @@ dependencies = [
 
 [[package]]
 name = "dictate-worker"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "dictate-align",

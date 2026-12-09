@@ -26,8 +26,7 @@ type Def = { id: ShortcutId; keys: string; label: string; group: string };
 export const SHORTCUTS: Def[] = [
   { id: "record", keys: "Mod+Shift+R", label: "Start or stop recording, from any app", group: "Anywhere" },
   { id: "record", keys: "Mod+N", label: "New recording", group: "Anywhere" },
-  { id: "search", keys: "Mod+K", label: "Search transcripts", group: "Anywhere" },
-  { id: "search", keys: "/", label: "Search transcripts", group: "Anywhere" },
+  { id: "search", keys: "Mod+K|/", label: "Search transcripts", group: "Anywhere" },
   { id: "import", keys: "Mod+O", label: "Import audio or video", group: "Anywhere" },
   { id: "library", keys: "Mod+L", label: "Library", group: "Anywhere" },
   { id: "workspace", keys: "Mod+1…9", label: "Switch workspace", group: "Anywhere" },
@@ -36,10 +35,10 @@ export const SHORTCUTS: Def[] = [
   { id: "stop", keys: "Mod+Enter", label: "Start or stop recording", group: "Recording" },
   { id: "pause", keys: "Space", label: "Pause or resume", group: "Recording" },
   { id: "bookmark", keys: "M", label: "Bookmark this moment", group: "Recording" },
-  { id: "play", keys: "Space", label: "Play or pause", group: "Recording page" },
-  { id: "back5", keys: "←", label: "Back 5 seconds", group: "Recording page" },
-  { id: "fwd5", keys: "→", label: "Forward 5 seconds", group: "Recording page" },
-  { id: "back", keys: "Escape", label: "Back to the library", group: "Recording page" },
+  { id: "play", keys: "Space", label: "Play or pause", group: "Playing a recording" },
+  { id: "back5", keys: "←", label: "Back 5 seconds", group: "Playing a recording" },
+  { id: "fwd5", keys: "→", label: "Forward 5 seconds", group: "Playing a recording" },
+  { id: "back", keys: "Escape", label: "Back to the library", group: "Playing a recording" },
 ];
 
 export function keyLabel(keys: string): string {
@@ -81,6 +80,8 @@ function typing(t: EventTarget | null): boolean {
 
 /** Window keydown handler. */
 export function handleKey(e: KeyboardEvent) {
+  // A dialog (the shortcut sheet, a confirmation) handles its own keys.
+  if (document.querySelector("dialog[open]")) return;
   const mod = isMac ? e.metaKey : e.ctrlKey;
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   let hit: [ShortcutId, number?] | null = null;

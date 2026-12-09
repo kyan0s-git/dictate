@@ -21,6 +21,13 @@ running and releasing.
 | Weak audio (a far-away speaker, low input gain) | Quiet recordings are levelled (up to +30 dB) before the final pass, and live captions follow the room's noise floor. A lecture recorded 22 dB too quietly went from 18.6 to 8.0 % WER (5.8 % at a normal level) on synthetic cases ([`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)) |
 | Lectures: teacher vs classmates near the computer | With the Lecture template, the teacher and classmates are labelled ("Teacher", "Classmate N"); classmates the speaker detection merged with the teacher are found by voice; classmates' side talk is dimmed and kept out of the notes, while questions, answers and long contributions (a presentation) are kept. If the wrong person is picked as the teacher (e.g. group work), choose the right one on the session page. Measured on synthetic classrooms only |
 | Final pass: VAD, Parakeet / Moonshine ASR (on tiers B and C, Moonshine also re-decodes chunks Parakeet returns too few words for, which took babble WER from 35.5 to 10.0 % and AMI from 22–35 to 18–27 %), pyannote segmentation, 3D-Speaker CAM++ embeddings with second-stage re-clustering, alignment | Implemented (sherpa-onnx), tested end to end with real models on LibriSpeech-built meetings and AMI ([`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)) |
+| Battery-aware processing | On battery, recordings are processed efficiently (default), on low-power cores, or held until the computer is plugged in (Settings → Power). Processing can be paused at the end of a step and resumed without redoing work; "Process later" sets a recording aside. Each recording shows how long it took and the CPU time it used |
+| Neural Engine transcription (Apple Silicon) | A Swift helper (`sidecars/dictate-ane`, FluidAudio) runs Parakeet on the Neural Engine when its Core ML model is installed, falling back to the CPU if it fails. **Not yet run on a Mac**: `scripts/mac-check.sh` measures its accuracy and energy against the CPU path |
+| Listening copy | Each recording also gets a cleaned-up copy for playback (rumble filter, GTCRN denoiser, speech levelling, peak limiter); the transcriber always uses the original. On a speech clip with typing and fan noise added, speech-to-noise went from −5.8 to +8.7 dB |
+| Vocabulary and corrections | Per-workspace vocabulary corrects unsure words, and acronyms ("IEA" → IAEA, "I A E A") whatever the recogniser's confidence. "Correct a word" fixes a recording's transcript and notes in one go and can remember the fix |
+| Library management | Rename, retype and delete workspaces (moving or deleting their recordings), move recordings between workspaces, select several to move, set aside or delete |
+| Sync to a notes folder | One Markdown note per recording with front matter, for Obsidian, Logseq or any editor; follows renames and corrections; optional Git commit and push of only Dictate's files |
+| Keyboard shortcuts | Cmd/Ctrl+Shift+R starts or stops a recording from any app; in-app shortcuts for search, import, navigation, recording and playback (press ?) |
 | Live online diarization | Not implemented (speakers appear after the final pass) |
 | Notes: templates, local LLM (Qwen3 GGUF via llama.cpp in a sidecar process; Metal on Apple Silicon), citations back to the transcript | Implemented; every item and every summary sentence must be supported by the cited transcript, unsupported ones are dropped and the count shown |
 | Search (FTS5), tags, speaker rename, export (Markdown, TXT, SRT, VTT, JSON) with redaction of emails, phone, SSN and card numbers | Implemented; redaction does not detect names |
@@ -87,6 +94,12 @@ cargo build -p dictate-llm-host --features llama
 Never `cargo build -p dictate-worker -p dictate-llm-host --features ...` in
 one command: feature unification links llama.cpp into the worker and it
 crashes.
+
+On Apple Silicon, `build-sidecars.mjs` also builds the Neural Engine helper
+with `swift build` (Xcode 16 or the Swift 6 toolchain, macOS 14+). Without
+Swift the app still works and transcribes on the CPU. After building, run
+`scripts/mac-check.sh` once: it checks the helper against the CPU path for
+accuracy and energy and writes `mac-check/mac-check-report.json`.
 
 ### Tests
 
