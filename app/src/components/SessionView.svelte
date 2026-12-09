@@ -201,6 +201,19 @@
     }
   }
 
+  async function moveTo(ws: string) {
+    const target = app.workspaces.find((w) => w.id === ws);
+    if (!target) return;
+    try {
+      await api.moveSessions([id], ws);
+      app.workspaceId = ws;
+      await app.refresh();
+      app.notify(`Moved to ${target.name}.`);
+    } catch (err) {
+      app.notify(errText(err), "error");
+    }
+  }
+
   async function remove() {
     const ok = await ask("Delete this recording, its transcript and notes permanently? This cannot be undone.", { title: "Delete recording", kind: "warning" });
     if (!ok) return;
@@ -257,6 +270,16 @@
           <option value="json">Data (JSON)</option>
         </select>
       </label>
+      {#if app.workspaces.length > 1}
+        <label class="export" title="Move to another workspace">
+          <span class="sr-only">Move to</span>
+          <Icon name="folder" />
+          <select onchange={(e) => { const v = (e.target as HTMLSelectElement).value; (e.target as HTMLSelectElement).value = ""; if (v) void moveTo(v); }}>
+            <option value="">Move</option>
+            {#each app.workspaces.filter((w) => w.id !== d?.session.workspace_id) as w (w.id)}<option value={w.id}>{w.name}</option>{/each}
+          </select>
+        </label>
+      {/if}
       <button class="ghost danger" onclick={remove}><Icon name="trash" />Delete</button>
     </div>
   </header>

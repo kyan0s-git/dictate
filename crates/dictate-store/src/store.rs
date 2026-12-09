@@ -304,6 +304,89 @@ impl Store {
         self.audit("user", "workspace.policy", workspace_id)
     }
 
+    /// Rename a workspace or change its kind.
+    pub fn update_workspace(&self, id: &str, name: &str, kind: &str) -> Result<()> {
+        let n = self
+            .conn
+            .execute(
+                "UPDATE workspace SET name=?2, kind=?3 WHERE id=?1",
+                params![id, name.trim(), kind],
+            )
+            .map_err(db_err)?;
+        if n == 0 {
+            return Err(DictateError::NotFound("workspace".into()));
+        }
+        self.audit("user", "workspace.update", id)
+    }
+
+    /// Delete an empty workspace (its sessions are deleted or moved first,
+    /// so their keys are shredded and audio removed). The last workspace
+    /// cannot be deleted.
+    pub fn delete_workspace(&self, id: &str) -> Result<()> {
+        let sessions: i64 = self
+            .conn
+            .query_row(
+                "SELECT count(*) FROM session WHERE workspace_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        if sessions > 0 {
+            return Err(DictateError::Policy(
+                "the workspace still has sessions".into(),
+            ));
+        }
+        if self.workspaces()?.len() <= 1 {
+            return Err(DictateError::Policy(
+                "the last workspace cannot be deleted".into(),
+            ));
+        }
+        self.conn
+            .execute("DELETE FROM workspace WHERE id=?1", [id])
+            .map_err(db_err)?;
+        self.conn
+            .execute("DELETE FROM setting WHERE key=?1", [format!("vocab:{id}")])
+            .map_err(db_err)?;
+        self.audit("user", "workspace.delete", id)
+    }
+
+    /// Move a session to another workspace. Its retention follows the new
+    /// workspace's policy, counted from when the session was created.
+    pub fn move_session(&self, id: SessionId, workspace_id: &str) -> Result<()> {
+        let policy = self.workspace_policy(workspace_id)?;
+        let days = policy.session_retention_days.map(i64::from);
+        let n = self
+            .conn
+            .execute(
+                "UPDATE session SET workspace_id=?2,
+                 retention_until = CASE WHEN ?3 IS NULL THEN NULL ELSE created_at + ?3 * 86400000 END,
+                 updated_at=?4 WHERE id=?1",
+                params![id.to_string(), workspace_id, days, now_ms()],
+            )
+            .map_err(db_err)?;
+        if n == 0 {
+            return Err(DictateError::NotFound("session".into()));
+        }
+        self.audit("user", "session.move", &format!("{id} {workspace_id}"))
+    }
+
+    /// Sessions in a workspace (ids only).
+    pub fn workspace_session_ids(&self, workspace_id: &str) -> Result<Vec<SessionId>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT id FROM session WHERE workspace_id=?1")
+            .map_err(db_err)?;
+        let ids = st
+            .query_map([workspace_id], |r| r.get::<_, String>(0))
+            .map_err(db_err)?;
+        ids.filter_map(|r| r.ok())
+            .map(|s| {
+                s.parse()
+                    .map_err(|_| DictateError::Internal(format!("bad session id {s}")))
+            })
+            .collect()
+    }
+
     // ---- sessions --------------------------------------------------------
 
     pub fn create_session(
@@ -1075,6 +1158,44 @@ mod tests {
         assert!(s.session(sess.id).is_err());
         assert!(s.search("deadline", 10)?.is_empty());
         assert_eq!(AuditChain::verify(&s.audit_log()?), None);
+        Ok(())
+    }
+
+    #[test]
+    fn workspaces_can_be_renamed_emptied_moved_between_and_deleted() -> Result<()> {
+        let (s, sess) = store()?;
+        let home = s.session(sess.id)?.workspace_id;
+        let short = s.create_workspace(
+            "Chem",
+            "course",
+            &Policy {
+                session_retention_days: Some(7),
+                ..Default::default()
+            },
+        )?;
+        s.update_workspace(&short.id, "Chemistry 201", "course")?;
+        assert!(s.workspaces()?.iter().any(|w| w.name == "Chemistry 201"));
+        assert!(s.update_workspace("nope", "x", "course").is_err());
+
+        // Moving picks up the new workspace's retention, and back clears it.
+        s.move_session(sess.id, &short.id)?;
+        let row = s.session(sess.id)?;
+        assert_eq!(row.workspace_id, short.id);
+        assert_eq!(s.workspace_session_ids(&short.id)?, vec![sess.id]);
+        let week = now_ms() + 8 * 86_400_000;
+        assert_eq!(s.expired_sessions(week)?, vec![sess.id]);
+        assert!(s.delete_workspace(&short.id).is_err(), "not empty");
+        s.move_session(sess.id, &home)?;
+        assert!(s.workspace_session_ids(&short.id)?.is_empty());
+        assert!(s.expired_sessions(week)?.is_empty());
+
+        s.set_setting(&format!("vocab:{}", short.id), "IAEA")?;
+        s.delete_workspace(&short.id)?;
+        assert_eq!(s.setting(&format!("vocab:{}", short.id))?, None);
+        assert!(
+            s.delete_workspace(&home).is_err(),
+            "the last workspace stays"
+        );
         Ok(())
     }
 

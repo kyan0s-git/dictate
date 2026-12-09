@@ -255,6 +255,85 @@ pub fn create_workspace(
 }
 
 #[tauri::command]
+pub fn update_workspace(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    name: String,
+    kind: String,
+) -> Cmd<()> {
+    if name.trim().is_empty() {
+        return Err(DictateError::Policy("a workspace needs a name".into()).into());
+    }
+    Ok(state
+        .svc()?
+        .store()?
+        .update_workspace(&workspace_id, &name, &kind)?)
+}
+
+/// Delete a workspace; its recordings move to `move_to`, or are deleted.
+#[tauri::command]
+pub fn delete_workspace(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    move_to: Option<String>,
+) -> Cmd<()> {
+    let svc = state.svc()?;
+    let ids = svc.store()?.workspace_session_ids(&workspace_id)?;
+    if move_to.is_none() {
+        refuse_if_recording(&state, &ids)?;
+        if let Some(q) = lock(&state.queue)?.as_ref() {
+            for id in &ids {
+                q.remove(*id);
+            }
+        }
+    }
+    svc.delete_workspace(&workspace_id, move_to.as_deref())?;
+    Ok(())
+}
+
+fn refuse_if_recording(state: &State<'_, AppState>, ids: &[SessionId]) -> Cmd<()> {
+    if let Some(r) = recording_id(state) {
+        if ids.iter().any(|i| i.to_string() == r) {
+            return Err(DictateError::Policy("stop the recording first".into()).into());
+        }
+    }
+    Ok(())
+}
+
+/// Move recordings to another workspace.
+#[tauri::command]
+pub fn move_sessions(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    workspace_id: String,
+) -> Cmd<()> {
+    let svc = state.svc()?;
+    let st = svc.store()?;
+    for id in ids {
+        st.move_session(parse_id(&id)?, &workspace_id)?;
+    }
+    Ok(())
+}
+
+/// Delete several recordings at once.
+#[tauri::command]
+pub fn delete_sessions(state: State<'_, AppState>, ids: Vec<String>) -> Cmd<()> {
+    let ids = ids
+        .iter()
+        .map(|i| parse_id(i))
+        .collect::<Result<Vec<_>, _>>()?;
+    refuse_if_recording(&state, &ids)?;
+    let svc = state.svc()?;
+    for id in ids {
+        if let Some(q) = lock(&state.queue)?.as_ref() {
+            q.remove(id);
+        }
+        svc.delete_session(id)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn set_workspace_policy(
     state: State<'_, AppState>,
     workspace_id: String,

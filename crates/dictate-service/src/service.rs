@@ -165,6 +165,30 @@ impl Service {
         Ok(())
     }
 
+    /// Delete a workspace. Its sessions move to `move_to`, or are deleted
+    /// (keys shredded, audio removed) when it is `None`.
+    pub fn delete_workspace(&self, id: &str, move_to: Option<&str>) -> Result<Vec<SessionId>> {
+        if move_to == Some(id) {
+            return Err(DictateError::Policy(
+                "choose another workspace to move the recordings to".into(),
+            ));
+        }
+        if self.store()?.workspaces()?.len() <= 1 {
+            return Err(DictateError::Policy(
+                "the last workspace cannot be deleted".into(),
+            ));
+        }
+        let ids = self.store()?.workspace_session_ids(id)?;
+        for s in &ids {
+            match move_to {
+                Some(to) => self.store()?.move_session(*s, to)?,
+                None => self.delete_session(*s)?,
+            }
+        }
+        self.store()?.delete_workspace(id)?;
+        Ok(ids)
+    }
+
     pub fn detail(&self, id: SessionId) -> Result<SessionDetail> {
         let store = self.store()?;
         let session = store.session(id)?;
@@ -400,6 +424,35 @@ mod tests {
         assert!(wav.len() > 90_000);
         svc.delete_session(id)?;
         assert!(paths.session_files(id).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn deleting_a_workspace_moves_or_deletes_its_recordings() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let paths = AppPaths::new(dir.path());
+        let svc = Service::open(paths.clone(), Key::generate())?;
+        let (a, b, keep, gone) = {
+            let st = svc.store()?;
+            let home = st.ensure_default_workspace()?;
+            let a = st.create_workspace("A", "course", &Policy::default())?;
+            let b = st.create_workspace("B", "project", &Policy::default())?;
+            let keep = st.create_session(&a.id, "Keep", SessionSource::Import)?.id;
+            let gone = st.create_session(&b.id, "Gone", SessionSource::Import)?.id;
+            assert!(svc.delete_workspace(&a.id, Some(&a.id)).is_err());
+            (a.id, b.id, keep, (gone, home.id))
+        };
+        std::fs::create_dir_all(paths.audio_dir())?;
+        std::fs::write(paths.clean_opus(gone.0), b"x")?;
+        assert_eq!(svc.delete_workspace(&a, Some(&gone.1))?, vec![keep]);
+        assert_eq!(svc.store()?.session(keep)?.workspace_id, gone.1);
+        assert_eq!(svc.delete_workspace(&b, None)?, vec![gone.0]);
+        assert!(svc.store()?.session(gone.0).is_err());
+        assert!(paths.session_files(gone.0).is_empty());
+        assert!(
+            svc.delete_workspace(&gone.1, None).is_err(),
+            "last one stays"
+        );
         Ok(())
     }
 
