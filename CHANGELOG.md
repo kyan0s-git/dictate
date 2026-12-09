@@ -26,6 +26,7 @@ All notable changes to Dictate. Generated from conventional commits by scripts/b
 
 ### Fixes
 
+- Numbers are no longer glued to the word before them ("a50%", "late90s"): the recognizer writes a number as a separate word marker followed by the digits, and that marker was being dropped. Recordings made before this fix keep the glued words until they are transcribed again.
 - The level meters are labelled with the sources actually being recorded; a recording of computer audio only was labelled "Mic".
 - The sidebar no longer pulses while recording, and shows Paused in amber instead of red.
 - Pausing now ends the live caption in progress instead of leaving it hanging until speech resumes.

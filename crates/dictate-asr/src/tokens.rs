@@ -17,12 +17,18 @@ pub fn tokens_to_words(
         _ => return spread_words(text_fallback, dur_s, offset_ms),
     };
     let mut words: Vec<(String, f32)> = Vec::new();
+    // A bare `▁` (or space) token is a word boundary on its own: Parakeet
+    // writes "50%" as `▁` `5` `0` `%`. Remember it for the next token.
+    let mut pending_start = false;
     for (tok, &t) in tokens.iter().zip(ts) {
-        let starts_word = tok.starts_with('▁') || tok.starts_with(' ') || words.is_empty();
+        let starts_word =
+            pending_start || tok.starts_with('▁') || tok.starts_with(' ') || words.is_empty();
         let clean = tok.trim_start_matches('▁').trim_start_matches(' ');
         if clean.is_empty() {
+            pending_start |= !tok.is_empty();
             continue;
         }
+        pending_start = false;
         let is_punct = clean.chars().all(|c| c.is_ascii_punctuation());
         if starts_word && !is_punct {
             words.push((clean.to_string(), t));
@@ -88,6 +94,26 @@ mod tests {
         );
         assert_eq!((w[0].start_ms, w[0].end_ms), (1000, 1500));
         assert_eq!(w[1].start_ms, 1500);
+    }
+
+    /// Parakeet spells a number as a bare `▁` token followed by the digits;
+    /// the bare marker still starts a new word ("a 50%", not "a50%").
+    #[test]
+    fn a_bare_word_marker_starts_the_next_word() {
+        let toks: Vec<String> = [
+            "▁a", "▁", "5", "0", "%", "▁in", "▁the", "▁late", "▁", "9", "0", "s", ".",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let ts: Vec<f32> = (0..toks.len()).map(|i| i as f32 * 0.1).collect();
+        let w = tokens_to_words(&toks, Some(&ts), 2.0, 0, "");
+        assert_eq!(
+            w.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(),
+            vec!["a", "50%", "in", "the", "late", "90s."]
+        );
+        // The number starts at its first digit, not at the bare marker.
+        assert_eq!(w[1].start_ms, 200);
     }
 
     #[test]
