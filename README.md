@@ -61,6 +61,48 @@ Three processes run at once: the app, the **worker** (final-pass ASR and
 diarization) and the **LLM host**. The LLM must stay in its own process; see
 [ADR 0001](docs/adr/0001-llm-sidecar.md).
 
+## Install or upgrade from source
+
+One command builds Dictate from this checkout and installs it, or upgrades
+the copy you already have:
+
+```bash
+scripts/upgrade.sh
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\upgrade.ps1
+```
+
+`upgrade.sh` is for macOS and Linux, `upgrade.ps1` for Windows. Each one:
+
+1. checks the build tools;
+2. refuses to run while Dictate is open;
+3. pulls the latest source (`git pull --ff-only`, skipped if you have local changes);
+4. builds the app;
+5. copies the library database and key file to
+   `backups/pre-upgrade-<old>-to-<new>-<time>/` in the data folder;
+6. installs over the old app.
+
+The scripts install to these places:
+
+- macOS: `/Applications/Dictate.app`.
+- Linux: a `.deb` or `.rpm` package, chosen from your system. Without
+  either it installs an AppImage to `~/.local/bin`.
+- Windows: the NSIS installer, run silently.
+
+Recordings, transcripts, notes, models and settings live in the data
+folder, which an upgrade never writes to:
+
+- macOS: `~/Library/Application Support/dev.dictate.app`
+- Linux: `~/.local/share/dev.dictate.app`
+- Windows: `%APPDATA%\dev.dictate.app`
+
+The new version upgrades the database the first time it opens it. The
+scripts refuse to install an older version over a newer one unless you pass
+`--allow-downgrade` (`-AllowDowngrade`). Other options are listed by
+`--help` (`Get-Help scripts\upgrade.ps1`).
+
 ## Build and run
 
 Requirements: Rust (the version pinned in `rust-toolchain.toml`; rustup installs it), Node 22+, CMake and a C++ compiler (for llama.cpp),
