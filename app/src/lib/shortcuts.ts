@@ -18,7 +18,8 @@ export type ShortcutId =
   | "back5"
   | "fwd5"
   | "back"
-  | "help";
+  | "help"
+  | "pauseProcessing";
 
 type Def = { id: ShortcutId; keys: string; label: string; group: string };
 
@@ -32,6 +33,7 @@ export const SHORTCUTS: Def[] = [
   { id: "workspace", keys: "Mod+1…9", label: "Switch workspace", group: "Anywhere" },
   { id: "settings", keys: "Mod+,", label: "Settings", group: "Anywhere" },
   { id: "help", keys: "?", label: "Show these shortcuts", group: "Anywhere" },
+  { id: "pauseProcessing", keys: "Mod+Shift+P", label: "Pause or resume processing", group: "Anywhere" },
   { id: "stop", keys: "Mod+Enter", label: "Start or stop recording", group: "Recording" },
   { id: "pause", keys: "Space", label: "Pause or resume", group: "Recording" },
   { id: "bookmark", keys: "M", label: "Bookmark this moment", group: "Recording" },
@@ -87,6 +89,7 @@ export function handleKey(e: KeyboardEvent) {
   let hit: [ShortcutId, number?] | null = null;
   if (mod && !e.altKey) {
     if (k === "n" && !e.shiftKey) hit = ["record"];
+    else if (k === "p" && e.shiftKey) hit = ["pauseProcessing"];
     else if (k === "k") hit = ["search"];
     else if (k === "o") hit = ["import"];
     else if (k === "l") hit = ["library"];

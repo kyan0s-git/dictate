@@ -150,6 +150,7 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
 
 .bar { height: 4px; border-radius: 2px; background: var(--raised); overflow: hidden; }
 .bar > div { height: 100%; background: var(--accent); transition: width 200ms var(--ease); }
+.bar.held > div { background: var(--muted); }
 
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 

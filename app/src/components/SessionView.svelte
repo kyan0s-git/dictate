@@ -22,6 +22,9 @@
   const busy = $derived(d ? ["finalizing", "recovering", "recording", "paused", "waiting"].includes(d.session.state) : false);
   const queued = $derived(d ? ["finalizing", "recovering"].includes(d.session.state) : false);
   const progress = $derived(app.progress[id]);
+  const procLabel = $derived(
+    !queued || !app.processingPaused ? "Processing" : app.pausedJobs[id] ? "Paused" : progress ? "Pausing…" : "Processing paused",
+  );
   const energy = $derived(d?.energy?.complete ? d.energy : null);
   // The library list follows queue events; reload when this session moves.
   // Only a change in the row triggers a reload, so a detail that disagrees
@@ -51,7 +54,7 @@
   async function processLater() {
     try {
       await api.processLater(id);
-      app.notify("Set aside. Press Process now when you want it processed.");
+      app.notify("Set aside. Finished steps are kept; press Process now when you want it processed.");
       await app.refresh();
       await load();
     } catch (e) {
@@ -330,7 +333,7 @@
         <h1><button class="title" onclick={() => (editingTitle = true)} title="Rename">{d.session.title}</button></h1>
       {/if}
       <p class="meta">
-        <span class="status {stateClass(d.session.state)}">{stateLabel(d.session.state, d.wait)}</span>
+        <span class="status {stateClass(d.session.state)}">{queued && app.processingPaused ? "Paused" : stateLabel(d.session.state, d.wait)}</span>
         <span>{when(d.session.started_at ?? d.session.created_at)}</span>
         <span>{clock(d.session.duration_ms)}</span>
         {#if d.session.language}<span>{languageName(d.session.language)}</span>{/if}
@@ -378,13 +381,30 @@
   {:else if busy || progress}
     <div class="panel notice" aria-live="polite">
       <div class="row-notice">
-        <strong>Processing{progress ? `: ${stageName(progress.stage)}` : ""}</strong>
-        {#if queued}<button class="ghost sm" onclick={processLater} title="Stop after the current step and wait until you press Process now">Process later</button>{/if}
+        <strong>{procLabel}{progress ? `: ${stageName(progress.stage)}` : ""}</strong>
+        {#if queued}
+          <div class="row">
+            {#if app.processingPaused}
+              <button class="primary sm" onclick={() => app.setProcessingPaused(false)}><Icon name="play" size={14} />Resume</button>
+            {:else}
+              <button class="ghost sm" onclick={() => app.setProcessingPaused(true)} title="Pause all processing; it picks up exactly where it stopped"><Icon name="pause" size={14} />Pause</button>
+            {/if}
+            <button class="ghost sm" onclick={processLater} title="Stop now and wait until you press Process now. Finished steps are kept.">Process later</button>
+          </div>
+        {/if}
       </div>
       {#if progress && progress.total > 1}
-        <div class="bar"><div style="width: {Math.round((progress.done / progress.total) * 100)}%"></div></div>
+        <div class="bar" class:held={app.processingPaused}><div style="width: {Math.round((progress.done / progress.total) * 100)}%"></div></div>
       {/if}
-      <p class="small muted">You can close this window. Processing continues, and resumes after a restart.</p>
+      <p class="small muted">
+        {#if procLabel === "Pausing…"}
+          It stops at the next safe point. Speaker detection and note writing finish the part they are on first.
+        {:else if app.processingPaused}
+          Nothing is lost, and it resumes exactly where it stopped, even after a restart. Pausing applies to all recordings.
+        {:else}
+          You can close this window. Processing continues, and resumes after a restart.
+        {/if}
+      </p>
     </div>
   {/if}
 

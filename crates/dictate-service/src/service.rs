@@ -106,6 +106,17 @@ impl Service {
                 rep.to_finalize.push(s.id);
             }
         }
+        // A process killed mid-write (force quit, power loss) leaves a
+        // half-written temp file next to the audio; the real file was never
+        // replaced, so the temp file is only clutter.
+        if let Ok(dir) = std::fs::read_dir(self.paths.audio_dir()) {
+            for e in dir.flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x == "tmp") {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
         rep.expired_deleted = self.retention_sweep()?;
         rep.audio_purged = self.audio_retention_sweep()?;
         Ok(rep)
@@ -412,7 +423,31 @@ impl crate::queue::QueueHost for Service {
             let _ = st.delete_setting(&format!("wait:{id}"));
         }
     }
+
+    fn paused(&self) -> bool {
+        self.store()
+            .ok()
+            .and_then(|s| s.setting(PROCESSING_PAUSED).ok().flatten())
+            .as_deref()
+            == Some("true")
+    }
+
+    fn set_paused(&self, paused: bool) {
+        if let Ok(st) = self.store() {
+            let r = if paused {
+                st.set_setting(PROCESSING_PAUSED, "true")
+            } else {
+                st.delete_setting(PROCESSING_PAUSED)
+            };
+            if let Err(e) = r {
+                tracing::warn!(code = %e.code(), "could not save whether processing is paused");
+            }
+        }
+    }
 }
+
+/// Setting: processing is paused (Library and the recording page).
+pub const PROCESSING_PAUSED: &str = "processing_paused";
 
 pub fn wav_bytes(pcm: &[i16], rate: u32) -> Vec<u8> {
     let data_len = (pcm.len() * 2) as u32;

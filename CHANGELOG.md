@@ -2,6 +2,18 @@
 
 All notable changes to Dictate. Generated from conventional commits by scripts/bump-version.mjs.
 
+## Unreleased
+
+### Features
+
+- **Pause processing.** A Pause button (recording page, sidebar, Cmd/Ctrl+Shift+P) holds processing mid-step with the models loaded and nothing lost; Resume carries on from the same place. Pausing covers all recordings and is remembered after a restart.
+
+### Fixes
+
+- "Process later" on a recording that is being processed now stops it at once. It used to wait for the current step to end, which for a long recording's transcription could take many minutes, so the button seemed to do nothing. Finished steps and transcription progress (saved every chunk) are kept.
+- Force quitting Dictate, or it crashing, no longer leaves processing running in the background: the worker and the notes model stop within seconds, and the recording is finished from where it was at the next launch. Half-written temporary files left by a kill are cleaned up at launch.
+- Selecting recordings and choosing "Process later" now says how many were set aside.
+
 ## 0.3.0
 
 ### Features

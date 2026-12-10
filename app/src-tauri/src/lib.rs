@@ -114,6 +114,8 @@ pub fn run() {
             commands::power_status,
             commands::process_now,
             commands::process_later,
+            commands::processing_status,
+            commands::set_processing_paused,
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {

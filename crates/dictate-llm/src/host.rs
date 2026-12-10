@@ -199,6 +199,7 @@ pub fn serve<L>(mut load: L) -> Result<()>
 where
     L: FnMut(&str, &Path, u32, i32, u32) -> Result<Box<dyn LlmEngine>>,
 {
+    watch_parent();
     let stdin = std::io::stdin();
     let mut rx = BufReader::new(stdin.lock());
     let mut tx = BufWriter::new(std::io::stdout());
@@ -256,6 +257,24 @@ where
         write_frame(&mut tx, &resp)?;
     }
     Ok(())
+}
+
+/// Exit if the worker that started this host is killed (force quit, crash):
+/// otherwise a long generation would run on with nobody to read it. A
+/// closed pipe alone is only noticed after the current generation.
+fn watch_parent() {
+    #[cfg(unix)]
+    {
+        let parent = std::os::unix::process::parent_id();
+        let _ = std::thread::Builder::new()
+            .name("parent-watch".into())
+            .spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                if std::os::unix::process::parent_id() != parent {
+                    std::process::exit(0);
+                }
+            });
+    }
 }
 
 #[cfg(test)]

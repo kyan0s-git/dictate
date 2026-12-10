@@ -9,18 +9,131 @@ use dictate_worker::engines;
 use dictate_worker::paths::AppPaths;
 use dictate_worker::pipeline::{self, ProgressSink};
 use dictate_worker::protocol::{read_msg, write_msg, Event, Request, PROTOCOL_VERSION};
-use std::io::{BufRead, BufReader, BufWriter, Stdout, Write};
+use std::io::{BufReader, BufWriter, Stdout, Write};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
 
-struct Sink<'a, R: BufRead> {
+/// Pause state, set by the stdin reader thread at any time (also mid-stage)
+/// and honoured by the job at its pause points.
+#[derive(Default)]
+struct Control {
+    state: Mutex<ControlState>,
+    cv: Condvar,
+}
+
+#[derive(Default)]
+struct ControlState {
+    paused: bool,
+    /// The app closed the pipe: it is gone.
+    closed: bool,
+}
+
+impl Control {
+    fn set(&self, f: impl FnOnce(&mut ControlState)) {
+        if let Ok(mut g) = self.state.lock() {
+            f(&mut g);
+        }
+        self.cv.notify_all();
+    }
+}
+
+/// Read requests on their own thread so Pause and Resume arrive while a
+/// stage runs. Everything else goes to the main loop in order.
+fn spawn_reader(
+    mut input: impl std::io::Read + Send + 'static,
+    ctl: Arc<Control>,
+) -> Receiver<Request> {
+    let (tx, rx) = channel();
+    let _ = std::thread::Builder::new()
+        .name("ipc-reader".into())
+        .spawn(move || loop {
+            match read_msg::<_, Request>(&mut input) {
+                Ok(Some(Request::Pause)) => ctl.set(|s| s.paused = true),
+                Ok(Some(Request::Resume)) => ctl.set(|s| s.paused = false),
+                Ok(Some(Request::Shutdown)) => {
+                    // Also ends a pause: the app is going away.
+                    ctl.set(|s| s.closed = true);
+                    let _ = tx.send(Request::Shutdown);
+                    break;
+                }
+                Ok(Some(req)) => {
+                    if tx.send(req).is_err() {
+                        break;
+                    }
+                }
+                Ok(None) | Err(_) => {
+                    // The app closed the pipe without saying goodbye: it
+                    // crashed or was force-quit. Nobody will read what this
+                    // job produces, so stop now rather than finish a long
+                    // step for nothing. Everything finished is in the
+                    // database (SQLite rolls back a half-done write) and
+                    // the job resumes from its checkpoint at next launch.
+                    ctl.set(|s| s.closed = true);
+                    std::process::exit(0);
+                }
+            }
+        });
+    rx
+}
+
+struct Sink<'a> {
     out: &'a mut BufWriter<Stdout>,
-    input: &'a mut R,
+    input: &'a Receiver<Request>,
+    ctl: &'a Control,
     id: SessionId,
     timer: StageTimer,
     report: &'a mut EnergyReport,
 }
 
-impl<R: BufRead> ProgressSink for Sink<'_, R> {
+impl Sink<'_> {
+    /// Leave if the app has gone; hold here while processing is paused. Models stay loaded and nothing
+    /// is lost; time spent paused is left out of the energy report.
+    fn pause_point(&mut self) {
+        let Ok(mut g) = self.ctl.state.lock() else {
+            return;
+        };
+        if g.closed {
+            // The app is gone (it quit, crashed or was force-quit): nobody
+            // will read the result. Stop here; finished work is
+            // checkpointed and the job resumes from it at the next launch.
+            std::process::exit(0);
+        }
+        if !g.paused {
+            return;
+        }
+        let _ = write_msg(
+            self.out,
+            &Event::Paused {
+                session_id: self.id,
+            },
+        );
+        let t0 = Instant::now();
+        while g.paused && !g.closed {
+            g = match self.ctl.cv.wait(g) {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+        }
+        if g.closed {
+            // The app went away while this job was paused. Finished work is
+            // checkpointed; the job resumes from there next time.
+            std::process::exit(0);
+        }
+        drop(g);
+        self.timer.shift(t0.elapsed());
+        let _ = write_msg(
+            self.out,
+            &Event::Resumed {
+                session_id: self.id,
+            },
+        );
+    }
+}
+
+impl ProgressSink for Sink<'_> {
     fn may_continue(&mut self, next: &str) -> bool {
+        self.pause_point();
         let asked = write_msg(
             self.out,
             &Event::Boundary {
@@ -34,10 +147,7 @@ impl<R: BufRead> ProgressSink for Sink<'_, R> {
         }
         // Anything but a clear "stop" carries on: a missing answer must
         // never stall a job.
-        let go = !matches!(
-            read_msg::<_, Request>(self.input),
-            Ok(Some(Request::Continue { go: false }))
-        );
+        let go = !matches!(self.input.recv(), Ok(Request::Continue { go: false }));
         if go {
             self.timer.start();
         }
@@ -45,6 +155,7 @@ impl<R: BufRead> ProgressSink for Sink<'_, R> {
     }
 
     fn progress(&mut self, stage: &str, done: usize, total: usize) {
+        self.pause_point();
         let _ = write_msg(
             self.out,
             &Event::Progress {
@@ -80,8 +191,8 @@ fn key_from_hex(h: &str) -> Result<Key> {
 }
 
 fn run() -> Result<()> {
-    let stdin = std::io::stdin();
-    let mut input = BufReader::new(stdin.lock());
+    // Not locked: after the hello, the reader thread owns it.
+    let mut input = BufReader::new(std::io::stdin());
     let mut out = BufWriter::new(std::io::stdout());
 
     let Some(Request::Hello {
@@ -128,11 +239,14 @@ fn run() -> Result<()> {
         },
     )?;
 
-    while let Some(req) = read_msg::<_, Request>(&mut input)? {
+    let ctl = Arc::new(Control::default());
+    let requests = spawn_reader(input, ctl.clone());
+    while let Ok(req) = requests.recv() {
         match req {
             Request::Ping => write_msg(&mut out, &Event::Pong)?,
             Request::Shutdown => break,
-            Request::Hello { .. } | Request::Continue { .. } => {}
+            Request::Hello { .. } | Request::Continue { .. } | Request::Pause | Request::Resume => {
+            }
             Request::Finalize { session_id } => {
                 if engines.is_none() {
                     match engines::load(&paths, tier, threads, demo_mode, low_power) {
@@ -169,7 +283,8 @@ fn run() -> Result<()> {
                 );
                 let mut sink = Sink {
                     out: &mut out,
-                    input: &mut input,
+                    input: &requests,
+                    ctl: &ctl,
                     id: session_id,
                     timer: StageTimer::new(),
                     report: &mut report,

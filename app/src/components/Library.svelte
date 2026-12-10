@@ -139,10 +139,23 @@
   }
 
   async function processPickedLater() {
+    let n = 0;
     for (const id of picked) {
       const s = app.sessions.find((x) => x.id === id);
-      if (s && (s.state === "finalizing" || s.state === "recovering")) await api.processLater(id).catch(() => {});
+      if (s && (s.state === "finalizing" || s.state === "recovering")) {
+        try {
+          await api.processLater(id);
+          n++;
+        } catch (err) {
+          app.notify(errText(err), "error");
+        }
+      }
     }
+    app.notify(
+      n > 0
+        ? `Set ${plural(n, "recording")} aside. Open one and press Process now when you want it.`
+        : "None of these is waiting to be processed.",
+    );
     stopSelecting();
     await app.refresh();
   }
@@ -170,9 +183,11 @@
 
   function stateText(s: SessionRow) {
     const p = app.progress[s.id];
-    if (!p) return stateLabel(s.state, s.wait);
+    const pausedHere = app.processingPaused && (s.state === "finalizing" || s.state === "recovering");
+    const label = pausedHere ? "Paused" : stateLabel(s.state, s.wait);
+    if (!p) return label;
     const pct = p.total > 1 ? ` ${Math.round((p.done / p.total) * 100)}%` : "";
-    return `${stateLabel(s.state, s.wait)} · ${stageName(p.stage)}${pct}`;
+    return `${label} · ${stageName(p.stage)}${pct}`;
   }
 
   function highlight(snippet: string): string {

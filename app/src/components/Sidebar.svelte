@@ -3,6 +3,7 @@
   import { api, clock, errText, plural, type Workspace } from "../lib/api";
   import { theme, type ThemePref } from "../lib/theme.svelte";
   import Icon, { type IconName } from "./Icon.svelte";
+  import { keyLabel } from "../lib/shortcuts";
 
   let adding = $state(false);
   let name = $state("");
@@ -36,7 +37,9 @@
     }
   }
 
-  const processing = $derived(Object.keys(app.progress).length);
+  const processing = $derived(
+    new Set([...Object.keys(app.progress), ...app.sessions.filter((s) => s.state === "finalizing" || s.state === "recovering").map((s) => s.id)]).size,
+  );
   const THEMES: [ThemePref, IconName, string][] = [
     ["light", "sun", "Light"],
     ["dark", "moon", "Dark"],
@@ -93,7 +96,17 @@
 
   <span class="spacer"></span>
 
-  {#if processing > 0}<p class="processing small">Processing {plural(processing, "recording")}</p>{/if}
+  {#if app.processingPaused}
+    <div class="proc">
+      <span class="small">Processing paused</span>
+      <button class="ghost sm" onclick={() => app.setProcessingPaused(false)} title="Resume processing ({keyLabel('Mod+Shift+P')})"><Icon name="play" size={14} />Resume</button>
+    </div>
+  {:else if processing > 0}
+    <div class="proc">
+      <span class="small muted">Processing {plural(processing, "recording")}</span>
+      <button class="ghost sm" onclick={() => app.setProcessingPaused(true)} title="Pause processing; it picks up where it stopped ({keyLabel('Mod+Shift+P')})"><Icon name="pause" size={14} />Pause</button>
+    </div>
+  {/if}
   <button class="ghost item" onclick={() => (app.showShortcuts = true)} title="Press ? to show them anywhere"><Icon name="keyboard" />Keyboard shortcuts</button>
   <button class="ghost item" class:active={app.view.name === "settings"} onclick={() => (app.view = { name: "settings" })}><Icon name="settings" />Settings</button>
 
@@ -128,7 +141,8 @@
   .muted-item { color: var(--muted); margin-top: 2px; }
   .add { display: flex; flex-direction: column; gap: 8px; padding: 8px; }
 
-  .processing { padding: 0 8px 4px; color: var(--muted); }
+  .proc { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 0 4px 8px; }
+  .proc button { gap: 4px; }
   .foot { display: flex; align-items: center; justify-content: space-between; padding: 8px 4px 0 8px; margin-top: 4px; border-top: 1px solid var(--line); }
   .theme { display: flex; gap: 2px; }
   .theme button { width: 28px; height: 28px; padding: 0; color: var(--muted); }

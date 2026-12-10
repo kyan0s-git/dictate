@@ -83,6 +83,12 @@ export interface EnergyReport {
   complete: boolean;
 }
 export type BatterySetting = "efficient" | "low_power" | "wait";
+/** Processing paused as a whole (survives a restart), and the job it holds. */
+export interface ProcessingStatus {
+  paused: boolean;
+  running: string | null;
+}
+
 export interface PowerInfo {
   status: { source: "ac" | "battery" | "unknown"; percent: number | null };
   setting: BatterySetting;
@@ -152,6 +158,8 @@ export const api = {
   powerStatus: () => invoke<PowerInfo>("power_status"),
   processNow: (id: string) => invoke<void>("process_now", { id }),
   processLater: (id: string) => invoke<void>("process_later", { id }),
+  processingStatus: () => invoke<ProcessingStatus>("processing_status"),
+  setProcessingPaused: (paused: boolean) => invoke<ProcessingStatus>("set_processing_paused", { paused }),
 };
 
 export function on<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {

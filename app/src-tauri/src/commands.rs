@@ -263,6 +263,51 @@ pub fn process_later(state: State<'_, AppState>, id: String) -> Cmd<()> {
     Ok(())
 }
 
+/// Whether processing is paused, and what it was working on.
+#[derive(Serialize)]
+pub struct ProcessingStatus {
+    paused: bool,
+    running: Option<SessionId>,
+}
+
+fn processing_status_of(state: &AppState) -> Result<ProcessingStatus> {
+    let q = lock(&state.queue)?;
+    Ok(ProcessingStatus {
+        paused: q.as_ref().is_some_and(FinalizeQueue::is_paused),
+        running: q.as_ref().and_then(FinalizeQueue::running),
+    })
+}
+
+#[tauri::command]
+pub fn processing_status(state: State<'_, AppState>) -> Cmd<ProcessingStatus> {
+    Ok(processing_status_of(&state)?)
+}
+
+/// Pause (true) or resume (false) all processing. A paused job keeps its
+/// place and its loaded models; the choice survives a restart.
+#[tauri::command]
+pub fn set_processing_paused(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    paused: bool,
+) -> Cmd<ProcessingStatus> {
+    if let Some(q) = lock(&state.queue)?.as_ref() {
+        if paused {
+            q.pause();
+        } else {
+            q.resume();
+        }
+    } else {
+        return Err(DictateError::Policy("processing has not started yet".into()).into());
+    }
+    let st = processing_status_of(&state)?;
+    let _ = app.emit(
+        "queue://event",
+        serde_json::json!({ "type": "paused", "paused": st.paused }),
+    );
+    Ok(st)
+}
+
 #[tauri::command]
 pub fn set_tier(app: AppHandle, state: State<'_, AppState>, tier: Option<Tier>) -> Cmd<()> {
     let svc = state.svc()?;

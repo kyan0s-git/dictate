@@ -76,6 +76,7 @@
       onShortcut("help", () => {
         app.showShortcuts = !app.showShortcuts;
       }),
+      onShortcut("pauseProcessing", () => app.setProcessingPaused(!app.processingPaused)),
     ];
     return () => offs.forEach((off) => off());
   });

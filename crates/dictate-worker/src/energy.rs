@@ -118,6 +118,13 @@ impl StageTimer {
         self.start = Some((Instant::now(), cpu));
     }
 
+    /// Leave `paused` out of the running stage's wall time.
+    pub fn shift(&mut self, paused: std::time::Duration) {
+        if let Some((t0, cpu)) = self.start {
+            self.start = Some((t0 + paused, cpu));
+        }
+    }
+
     /// The cost since [`StageTimer::start`], if a stage was started.
     pub fn finish(&mut self, stage: &str) -> Option<StageCost> {
         let (t0, c0) = self.start.take()?;

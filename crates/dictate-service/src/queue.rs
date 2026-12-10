@@ -8,11 +8,15 @@
 //! later", "later") and starts when that changes or when the user presses
 //! "Process now". A profile change restarts the worker at the next stage
 //! boundary; finished stages are checkpointed, so nothing is redone.
+//!
+//! Processing can also be paused as a whole ([`FinalizeQueue::pause`]):
+//! the running job holds mid-stage with its models loaded, nothing new
+//! starts, and the choice survives a restart.
 
 use crate::power::{self, BatterySetting, Decision, PowerStatus};
 use dictate_core::{Profile, SessionId};
 use dictate_worker::protocol::Event;
-use dictate_worker::supervisor::{JobEnd, Supervisor, WorkerConfig};
+use dictate_worker::supervisor::{JobEnd, Supervisor, SupervisorHandle, WorkerConfig};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -88,6 +92,11 @@ pub trait QueueHost: Send + Sync + 'static {
     fn hold(&self, id: SessionId, reason: WaitReason) -> bool;
     /// Forget why the session waited (it is about to run).
     fn release(&self, id: SessionId);
+    /// Processing was paused (persisted, so it survives a restart).
+    fn paused(&self) -> bool {
+        false
+    }
+    fn set_paused(&self, _paused: bool) {}
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -122,6 +131,8 @@ struct Shared {
     order: Vec<SessionId>,
     flags: HashMap<SessionId, Flags>,
     running: Option<SessionId>,
+    /// Processing is paused: nothing new starts.
+    paused: bool,
 }
 
 enum Cmd {
@@ -133,6 +144,7 @@ pub struct FinalizeQueue {
     tx: Sender<Cmd>,
     shared: Arc<Mutex<Shared>>,
     host: Arc<dyn QueueHost>,
+    worker: SupervisorHandle,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -143,13 +155,21 @@ impl FinalizeQueue {
         on_event: impl Fn(QueueEvent) + Send + Sync + 'static,
     ) -> Self {
         let (tx, rx) = channel::<Cmd>();
-        let shared = Arc::new(Mutex::new(Shared::default()));
+        let paused = host.paused();
+        let shared = Arc::new(Mutex::new(Shared {
+            paused,
+            ..Shared::default()
+        }));
         let sh = shared.clone();
         let h = host.clone();
+        let mut sup = Supervisor::new(cfg);
+        let worker = sup.handle();
+        if paused {
+            worker.pause();
+        }
         let handle = std::thread::Builder::new()
             .name("finalize-queue".into())
             .spawn(move || {
-                let mut sup = Supervisor::new(cfg);
                 loop {
                     let next = plan(&sh, h.as_ref(), &on_event);
                     let Some((id, profile)) = next else {
@@ -200,8 +220,38 @@ impl FinalizeQueue {
             tx,
             shared,
             host,
+            worker,
             handle,
         }
+    }
+
+    /// Pause all processing: the running job holds where it is (models
+    /// loaded, nothing lost) and nothing new starts until [`Self::resume`].
+    /// Remembered across restarts.
+    pub fn pause(&self) {
+        if let Ok(mut g) = self.shared.lock() {
+            g.paused = true;
+        }
+        self.host.set_paused(true);
+        self.worker.pause();
+    }
+
+    pub fn resume(&self) {
+        if let Ok(mut g) = self.shared.lock() {
+            g.paused = false;
+        }
+        self.host.set_paused(false);
+        self.worker.resume();
+        let _ = self.tx.send(Cmd::Wake);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.shared.lock().map(|g| g.paused).unwrap_or(false)
+    }
+
+    /// The session being processed now, if any.
+    pub fn running(&self) -> Option<SessionId> {
+        self.shared.lock().ok().and_then(|g| g.running)
     }
 
     /// Returns false if the session was already queued.
@@ -228,6 +278,10 @@ impl FinalizeQueue {
     /// "Process now": run this session as soon as the worker is free,
     /// whatever the power policy says, and never pause it for power.
     pub fn process_now(&self, id: SessionId) {
+        // Asking for it now also ends a pause.
+        if self.is_paused() {
+            self.resume();
+        }
         if let Ok(mut g) = self.shared.lock() {
             // Ahead of sessions that are only waiting their turn (a running
             // job is not picked again until it ends).
@@ -245,7 +299,8 @@ impl FinalizeQueue {
     }
 
     /// "Process later": hold this session until "Process now". A running
-    /// job stops at its next stage boundary.
+    /// job stops at once; finished steps and the transcription checkpoint
+    /// are kept, so it resumes close to where it was.
     pub fn process_later(&self, id: SessionId) {
         let running = {
             let Ok(mut g) = self.shared.lock() else {
@@ -263,7 +318,10 @@ impl FinalizeQueue {
             );
             g.running == Some(id)
         };
-        if !running {
+        if running {
+            // The queue thread sees the job end, then holds it (`plan`).
+            self.worker.stop_job();
+        } else {
             self.host.hold(id, WaitReason::Later);
         }
         let _ = self.tx.send(Cmd::Wake);
@@ -293,7 +351,9 @@ impl FinalizeQueue {
                 g.order
                     .iter()
                     .copied()
-                    .filter(|id| Some(*id) != g.running)
+                    // A paused running job is stopped when this queue is
+                    // dropped, so it moves to the new queue too.
+                    .filter(|id| g.paused || Some(*id) != g.running)
                     .collect()
             })
             .unwrap_or_default()
@@ -328,7 +388,7 @@ fn plan(
             .map(|id| (*id, g.flags.get(id).copied().unwrap_or_default()))
             .collect()
     };
-    if items.is_empty() {
+    if items.is_empty() || sh.lock().map(|g| g.paused).unwrap_or(false) {
         return None;
     }
     let decision = power::decide(host.battery_setting(), &host.power());
@@ -358,6 +418,11 @@ fn plan(
 impl Drop for FinalizeQueue {
     fn drop(&mut self) {
         let _ = self.tx.send(Cmd::Stop);
+        // A paused job would never end on its own: stop it (it resumes from
+        // its checkpoint in the next queue).
+        if self.is_paused() {
+            self.worker.stop_job();
+        }
         // Do not block app exit on a long job: the worker is killed with the
         // supervisor and the job resumes from its checkpoint next launch.
         if let Some(h) = self.handle.take() {
@@ -451,6 +516,7 @@ mod tests {
             order: vec![a, b, c],
             flags: HashMap::from([(a, NORMAL), (b, LATER), (c, NOW)]),
             running: None,
+            paused: false,
         });
         let events = Mutex::new(Vec::new());
         let on = |e: QueueEvent| {
@@ -471,5 +537,29 @@ mod tests {
         assert_eq!(plan(&sh, &host, &on), Some((a, Profile::Efficient)));
         // Holding again reports nothing new.
         assert_eq!(events.lock().map(|g| g.len()).unwrap_or(0), 2);
+    }
+
+    #[test]
+    fn nothing_starts_while_processing_is_paused() {
+        let host = FakeHost {
+            on_battery: Mutex::new(false),
+            held: Mutex::new(Vec::new()),
+        };
+        let a = SessionId::new();
+        let sh = Mutex::new(Shared {
+            order: vec![a],
+            flags: HashMap::from([(a, NOW)]),
+            running: None,
+            paused: true,
+        });
+        let on = |_: QueueEvent| {};
+        // Not even "Process now" (the command resumes first), and nothing
+        // is moved to waiting: paused sessions keep their place.
+        assert_eq!(plan(&sh, &host, &on), None);
+        assert!(host.held.lock().map(|g| g.is_empty()).unwrap_or(false));
+        if let Ok(mut g) = sh.lock() {
+            g.paused = false;
+        }
+        assert_eq!(plan(&sh, &host, &on), Some((a, Profile::Efficient)));
     }
 }

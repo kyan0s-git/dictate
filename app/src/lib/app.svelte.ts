@@ -19,6 +19,10 @@ class AppModel {
   workspaceId = $state<string | null>(null);
   sessions = $state<SessionRow[]>([]);
   progress = $state<Record<string, Progress>>({});
+  /** Processing is paused (Sidebar, recording page). */
+  processingPaused = $state(false);
+  /** Jobs the worker has confirmed are holding at a pause point. */
+  pausedJobs = $state<Record<string, true>>({});
   recorder = $state<RecorderStatus | null>(null);
   /** What the recording in progress captures, in level-meter order. */
   recSources = $state<("mic" | "system")[]>([]);
@@ -38,6 +42,34 @@ class AppModel {
       this.workspaceId = this.workspaces[0]?.id ?? null;
     }
     this.sessions = await api.listSessions(this.workspaceId ?? undefined);
+    try {
+      this.processingPaused = (await api.processingStatus()).paused;
+    } catch {
+      // Not unlocked yet.
+    }
+  }
+
+  /** Pause or resume all processing. */
+  async setProcessingPaused(paused: boolean) {
+    try {
+      const st = await api.setProcessingPaused(paused);
+      this.processingPaused = st.paused;
+      if (!st.paused) this.pausedJobs = {};
+      this.notify(
+        st.paused
+          ? "Processing paused. It picks up where it stopped when you resume, even after a restart."
+          : "Processing resumed.",
+      );
+    } catch (e) {
+      this.notify(String((e as { message?: string })?.message ?? e), "error");
+    }
+  }
+
+  private forget(id: string) {
+    const { [id]: _p, ...progress } = this.progress;
+    this.progress = progress;
+    const { [id]: _j, ...jobs } = this.pausedJobs;
+    this.pausedJobs = jobs;
   }
 
   notify(text: string, kind: "info" | "error" = "info") {
@@ -48,21 +80,30 @@ class AppModel {
   }
 
   async listenAll() {
-    await on<{ type: string; session_id?: string; event?: Record<string, unknown>; message?: string }>("queue://event", (e) => {
+    await on<{ type: string; session_id?: string; event?: Record<string, unknown>; message?: string; paused?: boolean }>("queue://event", (e) => {
       if (e.type === "worker" && e.event) {
         const ev = e.event as { type: string; session_id: string; stage?: string; done?: number; total?: number; ok?: boolean };
         if (ev.type === "progress" && ev.stage) {
           this.progress = { ...this.progress, [ev.session_id]: { stage: ev.stage, done: ev.done ?? 0, total: ev.total ?? 0 } };
         } else if (ev.type === "stage_done" && ev.stage) {
           this.progress = { ...this.progress, [ev.session_id]: { stage: ev.stage, done: 1, total: 1 } };
+        } else if (ev.type === "paused") {
+          this.pausedJobs = { ...this.pausedJobs, [ev.session_id]: true };
+        } else if (ev.type === "resumed") {
+          const { [ev.session_id]: _r, ...jobs } = this.pausedJobs;
+          this.pausedJobs = jobs;
         } else if (ev.type === "finished") {
-          const { [ev.session_id]: _done, ...rest } = this.progress;
-          this.progress = rest;
+          this.forget(ev.session_id);
           if (!ev.ok) this.notify("A recording could not be fully processed. Open it to retry.", "error");
           void this.refresh();
         }
+      } else if (e.type === "paused") {
+        this.processingPaused = !!e.paused;
+        if (!e.paused) this.pausedJobs = {};
       } else if (e.type === "started" || e.type === "failed" || e.type === "held") {
         if (e.type === "failed" && e.message) this.notify(e.message, "error");
+        // A job set aside mid-step sends no "finished".
+        if (e.type !== "started" && e.session_id) this.forget(e.session_id);
         void this.refresh();
       }
     });

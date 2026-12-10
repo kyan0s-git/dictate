@@ -7,7 +7,8 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{Read, Write};
 
 /// 2: stage-boundary handshake (`Boundary` / `Continue`), low-power hello.
-pub const PROTOCOL_VERSION: u32 = 2;
+/// 3: `Pause` / `Resume` at any time, answered by `Paused` / `Resumed`.
+pub const PROTOCOL_VERSION: u32 = 3;
 const MAX_MSG: u32 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -31,6 +32,12 @@ pub enum Request {
     Continue {
         go: bool,
     },
+    /// Pause the running job at its next pause point (several a second
+    /// while transcribing) and hold it there, models loaded, until
+    /// [`Request::Resume`]. Sent at any time, also between jobs: a job that
+    /// starts while paused waits before its first stage.
+    Pause,
+    Resume,
     Ping,
     Shutdown,
 }
@@ -66,6 +73,14 @@ pub enum Event {
         /// Stopped at a stage boundary on request; not an error.
         #[serde(default)]
         yielded: bool,
+    },
+    /// The job is held at a pause point (answer to [`Request::Pause`]).
+    Paused {
+        session_id: SessionId,
+    },
+    /// The job carries on after [`Request::Resume`].
+    Resumed {
+        session_id: SessionId,
     },
     Pong,
     Error {

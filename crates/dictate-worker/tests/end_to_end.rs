@@ -283,3 +283,214 @@ fn worker_stops_at_a_stage_boundary_and_resumes_without_redoing_work() -> Result
     assert_eq!(report.asr_hardware, "cpu");
     Ok(())
 }
+
+/// The saved transcription checkpoint (postcard bytes), if any.
+fn asr_checkpoint(
+    paths: &AppPaths,
+    master: &Key,
+    id: dictate_core::SessionId,
+) -> Result<Option<Vec<u8>>> {
+    let store = Store::open(&paths.db(), master.clone())?;
+    Ok(store
+        .jobs(id)?
+        .into_iter()
+        .find(|j| j.stage == "asr")
+        .and_then(|j| j.checkpoint))
+}
+
+/// Pause holds a job mid-transcription (no further chunks are written), and
+/// resume carries on to the end from the same place.
+#[test]
+fn worker_pauses_mid_stage_and_resumes_where_it_was() -> Result<()> {
+    let (_d, paths, master, id) = setup(60, false)?;
+    let (mut child, mut tx, mut rx) = spawn_worker(&paths, &master)?;
+    write_msg(&mut tx, &Request::Finalize { session_id: id })?;
+    let mut paused_at = None;
+    while let Some(ev) = read_msg::<_, Event>(&mut rx)? {
+        match ev {
+            Event::Boundary { .. } => write_msg(&mut tx, &Request::Continue { go: true })?,
+            Event::Progress { stage, done, .. } if stage == "asr" && done >= 2 => {
+                write_msg(&mut tx, &Request::Pause)?;
+            }
+            Event::Paused { session_id } => {
+                assert_eq!(session_id, id);
+                paused_at = Some(asr_checkpoint(&paths, &master, id)?);
+                break;
+            }
+            Event::Finished { .. } => break,
+            _ => {}
+        }
+    }
+    let paused_at =
+        paused_at.ok_or_else(|| dictate_core::DictateError::Internal("never paused".into()))?;
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    assert!(paused_at.is_some());
+    assert_eq!(
+        asr_checkpoint(&paths, &master, id)?,
+        paused_at,
+        "no work while paused"
+    );
+    assert!(child.try_wait()?.is_none(), "still alive while paused");
+
+    write_msg(&mut tx, &Request::Resume)?;
+    let (mut resumed, mut ok) = (false, false);
+    while let Some(ev) = read_msg::<_, Event>(&mut rx)? {
+        match ev {
+            Event::Resumed { .. } => resumed = true,
+            Event::Boundary { .. } => write_msg(&mut tx, &Request::Continue { go: true })?,
+            Event::Finished { ok: o, yielded, .. } => {
+                ok = o && !yielded;
+                break;
+            }
+            _ => {}
+        }
+    }
+    write_msg(&mut tx, &Request::Shutdown)?;
+    child.wait()?;
+    assert!(resumed && ok);
+    let store = Store::open(&paths.db(), master)?;
+    assert_eq!(store.session(id)?.state, SessionState::Ready);
+    Ok(())
+}
+
+fn exits_within(child: &mut std::process::Child, secs: u64) -> Result<bool> {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while std::time::Instant::now() < end {
+        if child.try_wait()?.is_some() {
+            return Ok(true);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Ok(false)
+}
+
+/// The app is force-quit (its end of the pipes closes without a goodbye),
+/// whether the job is running or paused: the worker stops at once instead
+/// of finishing for nobody, the library stays intact, and the next launch
+/// finishes the job from its checkpoint.
+#[test]
+fn worker_exits_when_the_app_is_force_quit_and_the_job_resumes() -> Result<()> {
+    for pause_first in [false, true] {
+        let (_d, paths, master, id) = setup(60, false)?;
+        let (mut child, mut tx, mut rx) = spawn_worker(&paths, &master)?;
+        write_msg(&mut tx, &Request::Finalize { session_id: id })?;
+        while let Some(ev) = read_msg::<_, Event>(&mut rx)? {
+            match ev {
+                Event::Boundary { .. } => write_msg(&mut tx, &Request::Continue { go: true })?,
+                Event::Progress { stage, done, .. } if stage == "asr" && done >= 2 => {
+                    if !pause_first {
+                        break;
+                    }
+                    write_msg(&mut tx, &Request::Pause)?;
+                }
+                Event::Paused { .. } => break,
+                _ => {}
+            }
+        }
+        // Force quit: the app's pipe ends vanish.
+        drop(tx);
+        drop(rx);
+        assert!(
+            exits_within(&mut child, 5)?,
+            "worker outlived the app (paused: {pause_first})"
+        );
+        {
+            let store = Store::open(&paths.db(), master.clone())?;
+            assert!(store.integrity_check()?);
+            assert_eq!(store.session(id)?.state, SessionState::Finalizing);
+        }
+        assert!(asr_checkpoint(&paths, &master, id)?.is_some());
+
+        // Next launch.
+        let (mut child, mut tx, mut rx) = spawn_worker(&paths, &master)?;
+        write_msg(&mut tx, &Request::Finalize { session_id: id })?;
+        let mut ok = false;
+        while let Some(ev) = read_msg::<_, Event>(&mut rx)? {
+            match ev {
+                Event::Boundary { .. } => write_msg(&mut tx, &Request::Continue { go: true })?,
+                Event::Finished { ok: o, .. } => {
+                    ok = o;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        write_msg(&mut tx, &Request::Shutdown)?;
+        child.wait()?;
+        assert!(ok);
+        let store = Store::open(&paths.db(), master)?;
+        assert_eq!(store.session(id)?.state, SessionState::Ready);
+    }
+    Ok(())
+}
+
+fn supervisor(paths: &AppPaths, master: &Key) -> dictate_worker::supervisor::Supervisor {
+    dictate_worker::supervisor::Supervisor::new(dictate_worker::supervisor::WorkerConfig {
+        exe: env!("CARGO_BIN_EXE_dictate-worker").into(),
+        data_dir: paths.root.clone(),
+        master_key_hex: hex::encode(master.as_bytes()),
+        tier: Tier::A,
+        threads: 1,
+        low_power_threads: 1,
+        demo_mode: true,
+        profile: dictate_core::Profile::Efficient,
+    })
+}
+
+/// "Process later" on a running job stops it at once (not at the end of the
+/// step), without counting as a crash; the next run finishes it.
+#[test]
+fn supervisor_stops_a_running_job_at_once_and_pauses_across_jobs() -> Result<()> {
+    use dictate_worker::supervisor::JobEnd;
+    let (_d, paths, master, id) = setup(60, false)?;
+    let mut sup = supervisor(&paths, &master);
+    let handle = sup.handle();
+    let mut stopped_at = 0;
+    let end = sup.finalize(
+        id,
+        |e| {
+            if let Event::Progress { stage, done, .. } = e {
+                if stage == "asr" && *done >= 2 && stopped_at == 0 {
+                    stopped_at = *done;
+                    handle.stop_job();
+                }
+            }
+        },
+        |_| true,
+    )?;
+    assert_eq!(end, JobEnd::Yielded);
+    assert!(stopped_at >= 2);
+    {
+        let store = Store::open(&paths.db(), master.clone())?;
+        assert_eq!(store.session(id)?.state, SessionState::Finalizing);
+    }
+
+    // Paused before the job starts: a new worker starts paused and holds.
+    handle.pause();
+    let h2 = handle.clone();
+    let resumer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        h2.resume();
+    });
+    let t0 = std::time::Instant::now();
+    let mut paused_seen = false;
+    let end = sup.finalize(
+        id,
+        |e| {
+            if matches!(e, Event::Paused { .. }) {
+                paused_seen = true;
+            }
+        },
+        |_| true,
+    )?;
+    let _ = resumer.join();
+    assert_eq!(end, JobEnd::Done { ok: true });
+    assert!(paused_seen, "the job reported that it was paused");
+    assert!(t0.elapsed() >= std::time::Duration::from_millis(700));
+    sup.shutdown();
+    let store = Store::open(&paths.db(), master)?;
+    assert_eq!(store.session(id)?.state, SessionState::Ready);
+    Ok(())
+}
