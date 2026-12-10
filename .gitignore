@@ -10,3 +10,5 @@ node_modules/
 .DS_Store
 app/src-tauri/binaries/
 app/src-tauri/gen/
+sidecars/dictate-ane/.build/
+/mac-check/

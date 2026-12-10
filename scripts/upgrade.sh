@@ -20,6 +20,23 @@
 #                      or ~/Applications if that is not writable)
 #   --allow-downgrade  install even if the installed version is newer
 #   -h, --help         show this help
+#
+# Removing things (each step asks first; --yes answers yes, except for
+# deleting the library, which always asks you to type DELETE):
+#   --clean            delete this checkout's builds and downloaded
+#                      dependencies (target/, node_modules/, sidecar
+#                      builds, downloaded eval models): the checkout is as
+#                      freshly cloned. The installed app is kept.
+#   --uninstall        --clean, and remove the installed app, its caches,
+#                      window state and permissions, and the Rust toolchain
+#                      this project pinned (if it is not your default).
+#                      Your library is kept.
+#   --delete-library   with --uninstall: also delete the library (every
+#                      recording, transcript and note, its backups and its
+#                      key in the keychain). This cannot be undone.
+#   --remove-checkout  with --uninstall: finally delete this source folder,
+#                      this script included.
+#   --yes              do not ask before each removal
 
 set -euo pipefail
 
@@ -28,6 +45,7 @@ IDENTIFIER="dev.dictate.app"
 PROCESSES=(dictate-app dictate-worker dictate-llm-host dictate-ane)
 
 PULL=1 INSTALL=1 BUNDLE="" DEST="" ALLOW_DOWNGRADE=0
+MODE=upgrade DELETE_LIBRARY=0 REMOVE_CHECKOUT=0 YES=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-pull) PULL=0 ;;
@@ -35,7 +53,12 @@ while [ $# -gt 0 ]; do
     --bundle) BUNDLE="${2:-}"; shift ;;
     --dest) DEST="${2:-}"; shift ;;
     --allow-downgrade) ALLOW_DOWNGRADE=1 ;;
-    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --clean) MODE=clean ;;
+    --uninstall) MODE=uninstall ;;
+    --delete-library) DELETE_LIBRARY=1 ;;
+    --remove-checkout) REMOVE_CHECKOUT=1 ;;
+    --yes|-y) YES=1 ;;
+    -h|--help) sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -65,6 +88,140 @@ vercmp() {
   done
   echo 0
 }
+
+# ---- Removal: --clean and --uninstall ----------------------------------------
+confirm() { # question -> 0 if yes
+  [ "$YES" = 1 ] && return 0
+  local a; read -r -p "$1 [y/N] " a </dev/tty || return 1
+  case "$a" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
+}
+size_of() { du -sh "$1" 2>/dev/null | cut -f1; }
+remove_paths() { # label path... : remove what exists, after one question
+  local label="$1"; shift
+  local p existing=()
+  for p in "$@"; do [ -e "$p" ] || [ -L "$p" ] && existing+=("$p"); done
+  [ ${#existing[@]} -eq 0 ] && return 0
+  echo "$label:"
+  for p in "${existing[@]}"; do echo "  $p ($(size_of "$p"))"; done
+  if confirm "Remove these?"; then
+    for p in "${existing[@]}"; do rm -rf "$p"; done
+    echo "  removed"
+  else
+    echo "  kept"
+  fi
+}
+
+clean_checkout() {
+  say "Cleaning the checkout (builds and downloaded dependencies)"
+  local models=()
+  if [ -d "$ROOT/models" ]; then
+    while IFS= read -r -d '' d; do models+=("$d"); done \
+      < <(find "$ROOT/models" -mindepth 1 -maxdepth 1 -type d ! -name manifest -print0)
+  fi
+  remove_paths "Build output and dependencies in $ROOT" \
+    "$ROOT/target" "$ROOT/node_modules" "$ROOT/app/node_modules" "$ROOT/app/dist" \
+    "$ROOT/app/.svelte-kit" "$ROOT/app/src-tauri/binaries" "$ROOT/app/src-tauri/gen" \
+    "$ROOT/sidecars/dictate-ane/.build" "$ROOT/sidecars/dictate-ane/.swiftpm" \
+    "$ROOT/sidecars/dictate-ane/Package.resolved" ${models[@]+"${models[@]}"}
+  remove_paths "Neural Engine check results" "$ROOT/mac-check"
+  # A build may have added the helper to the release config; restore it.
+  git -C "$ROOT" checkout -- app/src-tauri/tauri.release.conf.json 2>/dev/null || true
+}
+
+uninstall_app() {
+  for p in "${PROCESSES[@]}"; do
+    pgrep -x "$p" >/dev/null 2>&1 && die "Dictate is running. Quit it first, then run this again."
+  done
+  say "Removing the installed app"
+  if [ "$OS" = Darwin ]; then
+    remove_paths "The app" "/Applications/Dictate.app" "$HOME/Applications/Dictate.app"
+    remove_paths "Caches, web view storage, window state and logs (not your library)" \
+      "$HOME/Library/Caches/$IDENTIFIER" "$HOME/Library/WebKit/$IDENTIFIER" \
+      "$HOME/Library/HTTPStorages/$IDENTIFIER" "$HOME/Library/Preferences/$IDENTIFIER.plist" \
+      "$HOME/Library/Saved Application State/$IDENTIFIER.savedState" "$HOME/Library/Logs/$IDENTIFIER"
+    if confirm "Reset Dictate's privacy permissions (microphone, screen and system audio recording)?"; then
+      tccutil reset All "$IDENTIFIER" >/dev/null 2>&1 || true
+      echo "  reset"
+    fi
+  else
+    if have dpkg-query && dpkg-query -W dictate >/dev/null 2>&1; then
+      confirm "Remove the dictate package (sudo apt-get remove dictate)?" && sudo apt-get remove -y dictate
+    elif have rpm && rpm -q dictate >/dev/null 2>&1; then
+      if confirm "Remove the dictate package?"; then
+        if have dnf; then sudo dnf remove -y dictate
+        elif have zypper; then sudo zypper --non-interactive remove dictate
+        else sudo rpm -e dictate; fi
+      fi
+    fi
+    remove_paths "The AppImage and its menu entry" \
+      "$HOME/.local/bin/Dictate.AppImage" "$HOME/.local/bin/Dictate.AppImage.version" \
+      "$HOME/.local/share/applications/dictate.desktop" "$HOME/.local/share/applications/dictate.png"
+    remove_paths "Caches and window state (not your library)" \
+      "${XDG_CACHE_HOME:-$HOME/.cache}/$IDENTIFIER" "${XDG_CONFIG_HOME:-$HOME/.config}/$IDENTIFIER"
+  fi
+}
+
+delete_library() {
+  [ -d "$DATA_DIR" ] || { echo "No library at $DATA_DIR."; return 0; }
+  say "Deleting your library"
+  echo "This deletes every recording, transcript, note, model, setting and backup in"
+  echo "  $DATA_DIR ($(size_of "$DATA_DIR"))"
+  echo "and the library's key in your keychain. It cannot be undone."
+  local a; read -r -p "Type DELETE to delete it: " a </dev/tty || a=""
+  if [ "$a" != DELETE ]; then echo "  kept"; return 0; fi
+  rm -rf "$DATA_DIR"
+  if [ "$OS" = Darwin ]; then
+    security delete-generic-password -s "$IDENTIFIER" -a master >/dev/null 2>&1 || true
+  elif have secret-tool; then
+    secret-tool clear service "$IDENTIFIER" username master >/dev/null 2>&1 || true
+  fi
+  echo "  deleted"
+}
+
+remove_toolchain() {
+  have rustup || return 0
+  local pinned default
+  pinned="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$ROOT/rust-toolchain.toml" 2>/dev/null || true)"
+  [ -n "$pinned" ] || return 0
+  rustup toolchain list 2>/dev/null | grep -q "^$pinned" || return 0
+  default="$(rustup default 2>/dev/null | cut -d' ' -f1)"
+  case "$default" in "$pinned"*) return 0 ;; esac
+  confirm "Remove the Rust $pinned toolchain this project pinned (your default, $default, stays)?" \
+    && rustup toolchain uninstall "$pinned"
+  return 0
+}
+
+if [ "$MODE" != upgrade ]; then
+  if [ "$MODE" = clean ] && { [ "$DELETE_LIBRARY" = 1 ] || [ "$REMOVE_CHECKOUT" = 1 ]; }; then
+    die "--delete-library and --remove-checkout go with --uninstall"
+  fi
+  if [ "$MODE" = uninstall ]; then uninstall_app; fi
+  clean_checkout
+  if [ "$MODE" = uninstall ]; then
+    remove_toolchain
+    if [ "$DELETE_LIBRARY" = 1 ]; then delete_library
+    elif [ -d "$DATA_DIR" ]; then
+      say "Your library is kept"
+      echo "  $DATA_DIR"
+      echo "  Reinstalling Dictate opens it again. To delete it, run with --uninstall --delete-library."
+    fi
+    if [ "$REMOVE_CHECKOUT" = 1 ]; then
+      say "Removing the source folder"
+      if [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ]; then
+        warn "$ROOT has changes that are not committed; they will be lost."
+      fi
+      if confirm "Delete $ROOT (this script included)?"; then
+        cd "$(dirname "$ROOT")"
+        rm -rf "$ROOT"
+        echo "  removed. Dictate is gone from this computer."
+        exit 0
+      fi
+      echo "  kept"
+    fi
+  fi
+  say "Done"
+  exit 0
+fi
 
 # ---- 1. Prerequisites -------------------------------------------------------
 say "Checking build tools"

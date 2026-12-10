@@ -103,6 +103,24 @@ scripts refuse to install an older version over a newer one unless you pass
 `--allow-downgrade` (`-AllowDowngrade`). Other options are listed by
 `--help` (`Get-Help scripts\upgrade.ps1`).
 
+The same scripts also remove things. They list what they will remove, with
+sizes, and ask before each step:
+
+| Option | Removes | Keeps |
+|---|---|---|
+| `--clean` (`-Clean`) | this checkout's builds and downloaded dependencies (`target/`, `node_modules/`, sidecar builds, downloaded eval models), so the checkout is as freshly cloned | the installed app and your library |
+| `--uninstall` (`-Uninstall`) | everything `--clean` removes, plus the app, its caches, web view data, window state and (macOS) privacy permissions, and the Rust toolchain this project pinned if it is not your default | your library |
+| `--uninstall --delete-library` | everything above, plus the library and its key in the keychain. It always asks you to type DELETE | nothing |
+| `--uninstall --remove-checkout` | everything `--uninstall` removes, then this source folder, the script included | your library, unless combined with `--delete-library` |
+
+Rust, Node, CMake and Xcode are left alone: you installed them, and other
+projects may use them.
+
+On Apple Silicon, if the Neural Engine helper does not build (for example
+SwiftPM fails to download one of its packages), the build retries with a
+fresh package state, then carries on without it. Dictate then transcribes on
+the CPU. Set `DICTATE_REQUIRE_ANE=1` to make that a hard failure.
+
 ## Build and run
 
 Requirements: Rust (the version pinned in `rust-toolchain.toml`; rustup installs it), Node 22+, CMake and a C++ compiler (for llama.cpp),

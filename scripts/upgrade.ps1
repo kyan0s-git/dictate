@@ -22,14 +22,43 @@
 .PARAMETER AllowDowngrade
   Install even if the installed version is newer.
 
+.PARAMETER Clean
+  Delete this checkout's builds and downloaded dependencies (target\,
+  node_modules\, sidecar builds, downloaded eval models), so the checkout is
+  as freshly cloned. The installed app is kept.
+
+.PARAMETER Uninstall
+  -Clean, and uninstall the app, remove its caches and web view data, and the
+  Rust toolchain this project pinned (if it is not your default). Your
+  library is kept.
+
+.PARAMETER DeleteLibrary
+  With -Uninstall: also delete the library (every recording, transcript and
+  note, its backups and its key in Windows Credential Manager). Always asks
+  you to type DELETE. This cannot be undone.
+
+.PARAMETER RemoveCheckout
+  With -Uninstall: finally delete this source folder, this script included.
+
+.PARAMETER Yes
+  Do not ask before each removal (deleting the library still asks).
+
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\upgrade.ps1
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File scripts\upgrade.ps1 -Uninstall
 #>
 [CmdletBinding()]
 param(
   [switch]$NoPull,
   [switch]$BuildOnly,
-  [switch]$AllowDowngrade
+  [switch]$AllowDowngrade,
+  [switch]$Clean,
+  [switch]$Uninstall,
+  [switch]$DeleteLibrary,
+  [switch]$RemoveCheckout,
+  [switch]$Yes
 )
 
 $ErrorActionPreference = 'Stop'
@@ -52,6 +81,17 @@ function Invoke-Native {
   if ($LASTEXITCODE -ne 0) { Die "$Exe $($Arguments -join ' ') failed (exit $LASTEXITCODE)" }
 }
 
+# Run a native command whose stderr does not matter. Windows PowerShell 5.1
+# turns redirected stderr into a terminating error under 'Stop', so relax it.
+# Returns stdout lines; the exit code is in $LASTEXITCODE.
+function Invoke-Quiet {
+  param([string]$Exe, [string[]]$Arguments)
+  if (-not (Have $Exe)) { $global:LASTEXITCODE = 127; return }
+  $old = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try { & $Exe @Arguments 2>$null } finally { $ErrorActionPreference = $old }
+}
+
 function Get-Running {
   @(Get-Process -Name $Processes -ErrorAction SilentlyContinue | Select-Object -ExpandProperty ProcessName -Unique)
 }
@@ -61,6 +101,139 @@ function ConvertTo-Version([string]$v) {
   $parts = @($core -split '\.' | ForEach-Object { [int]($_ -replace '\D', '0') })
   while ($parts.Count -lt 3) { $parts += 0 }
   [version]::new($parts[0], $parts[1], $parts[2])
+}
+
+# ---- Removal: -Clean and -Uninstall ------------------------------------------
+function Confirm-Step([string]$q) {
+  if ($Yes) { return $true }
+  $a = Read-Host "$q [y/N]"
+  return ($a -match '^(y|yes)$')
+}
+
+function Get-SizeText([string]$path) {
+  [long]$bytes = 0
+  $item = Get-Item -LiteralPath $path -Force
+  if ($item.PSIsContainer) {
+    Get-ChildItem -LiteralPath $path -Recurse -Force -File -ErrorAction SilentlyContinue |
+      ForEach-Object { $bytes += $_.Length }
+  } else {
+    $bytes = $item.Length
+  }
+  if ($bytes -ge 1GB) { '{0:N1} GB' -f ($bytes / 1GB) } elseif ($bytes -ge 1MB) { '{0:N0} MB' -f ($bytes / 1MB) } else { '{0:N0} KB' -f ($bytes / 1KB) }
+}
+
+function Remove-Paths([string]$label, [string[]]$paths) {
+  $existing = @($paths | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
+  if ($existing.Count -eq 0) { return }
+  Write-Host "${label}:"
+  foreach ($p in $existing) { Write-Host "  $p ($(Get-SizeText $p))" }
+  if (Confirm-Step 'Remove these?') {
+    foreach ($p in $existing) { Remove-Item -LiteralPath $p -Recurse -Force }
+    Write-Host '  removed'
+  } else {
+    Write-Host '  kept'
+  }
+}
+
+function Invoke-CleanCheckout {
+  Say 'Cleaning the checkout (builds and downloaded dependencies)'
+  $models = @()
+  $modelsDir = Join-Path $Root 'models'
+  if (Test-Path $modelsDir) {
+    $models = @(Get-ChildItem -LiteralPath $modelsDir -Directory | Where-Object Name -ne 'manifest' | ForEach-Object FullName)
+  }
+  $paths = @('target', 'node_modules', 'app\node_modules', 'app\dist', 'app\.svelte-kit',
+    'app\src-tauri\binaries', 'app\src-tauri\gen', 'sidecars\dictate-ane\.build',
+    'sidecars\dictate-ane\.swiftpm', 'sidecars\dictate-ane\Package.resolved') |
+    ForEach-Object { Join-Path $Root $_ }
+  Remove-Paths "Build output and dependencies in $Root" (@($paths) + $models)
+  Remove-Paths 'Neural Engine check results' @((Join-Path $Root 'mac-check'))
+  Invoke-Quiet git @('-C', $Root, 'checkout', '--', 'app/src-tauri/tauri.release.conf.json') | Out-Null
+}
+
+function Invoke-UninstallApp {
+  if (@(Get-Running).Count -gt 0) { Die 'Dictate is running. Quit it first, then run this again.' }
+  Say 'Removing the installed app'
+  $keys = @(
+    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+  )
+  $apps = @(Get-ItemProperty $keys -ErrorAction SilentlyContinue |
+    Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Dictate' })
+  foreach ($a in $apps) {
+    $cmd = if ($a.PSObject.Properties['QuietUninstallString'] -and $a.QuietUninstallString) { $a.QuietUninstallString } else { $a.UninstallString }
+    if (-not $cmd) { continue }
+    if (-not (Confirm-Step "Uninstall Dictate $($a.DisplayVersion)?")) { Write-Host '  kept'; continue }
+    if ($cmd -match '(?i)msiexec') {
+      $code = ([regex]::Match($cmd, '\{[0-9A-Fa-f-]+\}')).Value
+      $p = Start-Process msiexec.exe -ArgumentList "/x $code /passive" -Wait -PassThru
+    } else {
+      $exe = ([regex]::Match($cmd, '^\s*"([^"]+)"|^\s*(\S+)'))
+      $path = if ($exe.Groups[1].Success) { $exe.Groups[1].Value } else { $exe.Groups[2].Value }
+      # The NSIS uninstaller keeps %APPDATA%\dev.dictate.app unless told otherwise.
+      $p = Start-Process -FilePath $path -ArgumentList '/S' -Wait -PassThru
+    }
+    if ($p.ExitCode -ne 0) { Warn "The uninstaller exited with $($p.ExitCode)." } else { Write-Host '  uninstalled' }
+  }
+  Remove-Paths 'Caches and web view data (not your library)' @((Join-Path $env:LOCALAPPDATA $Identifier))
+}
+
+function Invoke-DeleteLibrary {
+  if (-not (Test-Path $DataDir)) { Write-Host "No library at $DataDir."; return }
+  Say 'Deleting your library'
+  Write-Host 'This deletes every recording, transcript, note, model, setting and backup in'
+  Write-Host "  $DataDir ($(Get-SizeText $DataDir))"
+  Write-Host "and the library's key in Windows Credential Manager. It cannot be undone."
+  $a = Read-Host 'Type DELETE to delete it'
+  if ($a -cne 'DELETE') { Write-Host '  kept'; return }
+  Remove-Item -LiteralPath $DataDir -Recurse -Force
+  Invoke-Quiet cmdkey @("/delete:master.$Identifier") | Out-Null
+  Write-Host '  deleted'
+}
+
+function Invoke-RemoveToolchain {
+  if (-not (Have 'rustup')) { return }
+  $tc = Join-Path $Root 'rust-toolchain.toml'
+  if (-not (Test-Path $tc)) { return }
+  $m = Select-String -Path $tc -Pattern '^channel\s*=\s*"(.+)"' | Select-Object -First 1
+  if (-not $m) { return }
+  $pinned = $m.Matches[0].Groups[1].Value
+  $installed = @(Invoke-Quiet rustup @('toolchain', 'list')) -join "`n"
+  if ($installed -notmatch "(?m)^$([regex]::Escape($pinned))") { return }
+  $default = ((@(Invoke-Quiet rustup @('default')) -join ' ') -split ' ')[0]
+  if ($default -like "$pinned*") { return }
+  if (Confirm-Step "Remove the Rust $pinned toolchain this project pinned (your default, $default, stays)?") {
+    & rustup toolchain uninstall $pinned
+  }
+}
+
+if ($Clean -or $Uninstall) {
+  if (-not $Uninstall -and ($DeleteLibrary -or $RemoveCheckout)) { Die '-DeleteLibrary and -RemoveCheckout go with -Uninstall' }
+  if ($Uninstall) { Invoke-UninstallApp }
+  Invoke-CleanCheckout
+  if ($Uninstall) {
+    Invoke-RemoveToolchain
+    if ($DeleteLibrary) { Invoke-DeleteLibrary }
+    elseif (Test-Path $DataDir) {
+      Say 'Your library is kept'
+      Write-Host "  $DataDir"
+      Write-Host '  Reinstalling Dictate opens it again. To delete it, run with -Uninstall -DeleteLibrary.'
+    }
+    if ($RemoveCheckout) {
+      Say 'Removing the source folder'
+      if (Invoke-Quiet git @('-C', $Root, 'status', '--porcelain')) { Warn "$Root has changes that are not committed; they will be lost." }
+      if (Confirm-Step "Delete $Root (this script included)?") {
+        Set-Location (Split-Path $Root -Parent)
+        Remove-Item -LiteralPath $Root -Recurse -Force
+        Write-Host '  removed. Dictate is gone from this computer.'
+        exit 0
+      }
+      Write-Host '  kept'
+    }
+  }
+  Say 'Done'
+  exit 0
 }
 
 # ---- 1. Prerequisites -------------------------------------------------------
@@ -84,8 +257,8 @@ if ($running.Count -gt 0 -and -not $BuildOnly) {
 # ---- 3. Update the source ---------------------------------------------------
 Set-Location $Root
 if (-not $NoPull) {
-  $dirty = & git status --porcelain --untracked-files=no
-  & git rev-parse --abbrev-ref --symbolic-full-name '@{u}' *> $null
+  $dirty = Invoke-Quiet git @('status', '--porcelain', '--untracked-files=no')
+  Invoke-Quiet git @('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}') | Out-Null
   $hasUpstream = ($LASTEXITCODE -eq 0)
   if ($dirty) {
     Warn 'The checkout has local changes; building it as it is (no git pull).'

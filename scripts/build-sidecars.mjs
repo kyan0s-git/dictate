@@ -16,7 +16,7 @@
 // Runtime, which corrupts the heap (see docs/adr/0001-llm-sidecar.md).
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = join(import.meta.dirname, "..");
@@ -52,12 +52,44 @@ for (const { pkg, features } of SIDECARS) {
 }
 
 // ---- Neural Engine helper (Swift), Apple Silicon only ----------------------
-if (target === "aarch64-apple-darwin") {
+// Optional: without it the worker transcribes on the CPU. SwiftPM sometimes
+// fails to stage a downloaded binary artifact ("couldn't be moved to
+// artifacts"), usually after a slow or interrupted fetch; retry with a fresh
+// package state, then go on without the helper rather than fail the build.
+// DICTATE_REQUIRE_ANE=1 makes a failure fatal instead.
+function buildAne() {
   const pkgDir = join(root, "sidecars", "dictate-ane");
   const config = profile === "release" ? "release" : "debug";
   const swiftArgs = ["build", "-c", config, "--package-path", pkgDir, "--arch", "arm64"];
-  console.log(`> swift ${swiftArgs.join(" ")}`);
-  execFileSync("swift", swiftArgs, { cwd: root, stdio: "inherit" });
+  const run = (args) => execFileSync("swift", args, { cwd: root, stdio: "inherit" });
+  const attempts = [
+    () => {},
+    () => {
+      // The staging folder SwiftPM moves downloads into must exist.
+      mkdirSync(join(pkgDir, ".build", "artifacts"), { recursive: true });
+      run(["package", "--package-path", pkgDir, "resolve"]);
+    },
+    () => {
+      run(["package", "--package-path", pkgDir, "reset"]);
+      run(["package", "--package-path", pkgDir, "purge-cache"]);
+      mkdirSync(join(pkgDir, ".build", "artifacts"), { recursive: true });
+      run(["package", "--package-path", pkgDir, "resolve"]);
+    },
+  ];
+  let lastErr;
+  for (const [i, prepare] of attempts.entries()) {
+    try {
+      if (i > 0) console.log(`  swift build failed; retrying (${i}/${attempts.length - 1}) with a fresh package state`);
+      prepare();
+      console.log(`> swift ${swiftArgs.join(" ")}`);
+      run(swiftArgs);
+      lastErr = undefined;
+      break;
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  if (lastErr) throw lastErr;
   const binPath = execFileSync("swift", [...swiftArgs, "--show-bin-path"], { cwd: root, encoding: "utf8" }).trim();
   const built = join(binPath, "dictate-ane");
   const dest = join(outDir, `dictate-ane-${target}`);
@@ -78,5 +110,30 @@ if (target === "aarch64-apple-darwin") {
     bins.push("binaries/dictate-ane");
     writeFileSync(confPath, JSON.stringify(conf, null, 2) + "\n");
     console.log("  externalBin += binaries/dictate-ane (this build only; do not commit)");
+  }
+}
+
+if (target === "aarch64-apple-darwin") {
+  let haveSwift = true;
+  try {
+    execFileSync("swift", ["--version"], { stdio: "ignore" });
+  } catch {
+    haveSwift = false;
+  }
+  if (!haveSwift) {
+    console.warn("warning: Swift not found; skipping the Neural Engine helper (Dictate will transcribe on the CPU).");
+  } else {
+    try {
+      buildAne();
+    } catch (e) {
+      if (process.env.DICTATE_REQUIRE_ANE === "1") throw e;
+      // A helper left over from an earlier build must not be bundled.
+      rmSync(join(outDir, `dictate-ane-${target}`), { force: true });
+      console.warn(
+        "\nwarning: the Neural Engine helper did not build, so this build transcribes on the CPU.\n" +
+          "  Everything else works. To try it again later, rerun the build; if SwiftPM keeps failing to\n" +
+          "  download its packages, check the network, then run: swift package --package-path sidecars/dictate-ane reset\n",
+      );
+    }
   }
 }
