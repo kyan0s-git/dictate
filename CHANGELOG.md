@@ -7,6 +7,12 @@ All notable changes to Dictate. Generated from conventional commits by scripts/b
 ### Features
 
 - **Pause processing.** A Pause button (recording page, sidebar, Cmd/Ctrl+Shift+P) holds processing mid-step with the models loaded and nothing lost; Resume carries on from the same place. Pausing covers all recordings and is remembered after a restart.
+- **Speaker priorities, for any recording.** Click a speaker on the recording page to rename them or set how much they count in the notes:
+  - *Main speaker*: the notes centre on them, and other people's short side remarks are left out (their questions, answers and longer contributions stay in). Works with any template; the Lecture or talk template still picks the person who talks most automatically.
+  - *Leave out of notes*: everything they say stays in the transcript, dimmed, but never reaches the notes. For a TV, a conversation at the next table, or a voice assistant.
+  - Choices are kept when the recording is processed again, including recordings of your mic plus system audio.
+- Neutral speaker names: the main speaker is called "Main speaker" (not "Teacher"), and nobody is called "Classmate". Roles saved by 0.3.0 load as the main speaker.
+- Shorter text on the recording page; explanations moved into tooltips. The Lecture template is now "Lecture or talk".
 
 ### Fixes
 

@@ -251,30 +251,36 @@ mod tests {
     }
 }
 
-/// Who is who in a lecture recording (lecture template, single channel):
-/// the teacher, and the other speakers, taken to be classmates. Stored per
-/// session; used for default speaker names and to keep side talk out of
-/// lecture notes.
+/// Whom a recording's notes centre on. Stored per session.
+///
+/// `focus` is the main speaker (worked out for the Lecture template, or
+/// chosen by the user for any recording): the notes follow them, and other
+/// speakers' short side remarks are left out. Speakers in `left_out` (a TV,
+/// a conversation nearby) are kept in the transcript but never in the notes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SpeakerRoles {
-    pub teacher: u32,
-    #[serde(default)]
-    pub classmates: Vec<u32>,
-    /// The user chose the teacher; processing keeps these roles.
+    #[serde(default, alias = "teacher")]
+    pub focus: Option<u32>,
+    /// The other speakers found when the focus was worked out.
+    #[serde(default, alias = "classmates")]
+    pub others: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<u32>,
+    /// The user chose these; processing keeps them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub user_set: bool,
 }
 
-/// A classmate's stretch of talk (their consecutive segments) at least this
-/// long is a contribution (a presentation, an answer, a discussion), not
-/// side talk.
+/// Another speaker's stretch of talk (their consecutive segments) at least
+/// this long is a contribution (a presentation, an answer, a discussion),
+/// not a side remark.
 pub const SIDE_TALK_MAX_MS: u64 = 10_000;
-/// Segments of the same classmate this close together are one stretch.
+/// Segments of the same speaker this close together are one stretch.
 const SIDE_TALK_GAP_MS: u64 = 1_500;
-/// A remark this much of which is over the teacher's speech is said to a
-/// neighbour, not to the class.
-const OVER_TEACHER_SHARE: f64 = 0.3;
-/// A remark this soon after the teacher asks something is an answer.
+/// A remark this much of which is over the main speaker is said to a
+/// neighbour, not to the room.
+const OVER_FOCUS_SHARE: f64 = 0.3;
+/// A remark this soon after the main speaker asks something is an answer.
 const ANSWER_WITHIN_MS: u64 = 3_000;
 const QUESTION_WORDS: &[&str] = &[
     "what", "why", "how", "when", "where", "who", "which", "can", "could", "would", "should", "is",
@@ -292,41 +298,62 @@ fn is_question(text: &str) -> bool {
 }
 
 impl SpeakerRoles {
-    /// Default display name for `label`: "Teacher", or "Classmate N"
-    /// numbered in label order.
+    /// Default display name for `label`: "Main speaker" for the focus.
     pub fn default_name(&self, label: u32) -> Option<String> {
-        if label == self.teacher {
-            return Some("Teacher".into());
-        }
-        let mut c = self.classmates.clone();
-        c.sort_unstable();
-        c.iter()
-            .position(|&x| x == label)
-            .map(|i| format!("Classmate {}", i + 1))
+        (self.focus == Some(label)).then(|| "Main speaker".into())
     }
 
-    pub fn is_classmate(&self, label: u32) -> bool {
-        self.classmates.contains(&label)
+    pub fn is_left_out(&self, label: u32) -> bool {
+        self.left_out.contains(&label)
     }
 
-    /// Ids of the segments that are classmates' side talk. A classmate's
-    /// stretch of talk is content when it is long (at least
+    /// True when nothing is prioritised: no focus and nobody left out.
+    pub fn is_empty(&self) -> bool {
+        self.focus.is_none() && self.left_out.is_empty()
+    }
+
+    /// Ids of the segments the notes leave out: everything said by a
+    /// left-out speaker, and the other speakers' side remarks when there is
+    /// a focus (see [`SpeakerRoles::side_talk`]).
+    pub fn kept_out(&self, segments: &[Segment]) -> Vec<u32> {
+        let mut out = self.side_talk(segments);
+        out.extend(
+            segments
+                .iter()
+                .filter(|s| s.speaker.is_some_and(|x| self.is_left_out(x.0)))
+                .map(|s| s.id),
+        );
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// Ids of the segments that are side remarks: with a main speaker, another
+    /// speaker's stretch of talk is content when it is long (at least
     /// [`SIDE_TALK_MAX_MS`]: presenting, answering at length, discussing),
-    /// or when it is said in the teacher's pause and is a question or an
-    /// answer to the teacher's question. Other stretches — short remarks,
-    /// and anything said over the teacher — are side talk.
+    /// or when it is said in the main speaker's pause and is a question or
+    /// an answer to their question. Other stretches — short remarks, and
+    /// anything said over the main speaker — are side remarks. Without a
+    /// focus there are none.
     pub fn side_talk(&self, segments: &[Segment]) -> Vec<u32> {
-        let teacher: Vec<&Segment> = segments
+        let Some(focus) = self.focus else {
+            return Vec::new();
+        };
+        let main: Vec<&Segment> = segments
             .iter()
-            .filter(|s| s.speaker.is_some_and(|x| x.0 == self.teacher))
+            .filter(|s| s.speaker.is_some_and(|x| x.0 == focus))
             .collect();
-        // Group each classmate's consecutive segments into stretches.
+        // Group each other speaker's consecutive segments into stretches.
         let mut order: Vec<&Segment> = segments.iter().collect();
         order.sort_by_key(|s| s.start_ms);
         let mut stretches: Vec<Vec<&Segment>> = Vec::new();
         let mut open: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
         for s in order {
-            let Some(sp) = s.speaker.map(|x| x.0).filter(|x| self.is_classmate(*x)) else {
+            let Some(sp) = s
+                .speaker
+                .map(|x| x.0)
+                .filter(|x| *x != focus && !self.is_left_out(*x))
+            else {
                 continue;
             };
             match open.get(&sp).copied() {
@@ -352,8 +379,7 @@ impl SpeakerRoles {
             let over: u64 = st
                 .iter()
                 .map(|s| {
-                    teacher
-                        .iter()
+                    main.iter()
                         .map(|t| {
                             t.end_ms
                                 .min(s.end_ms)
@@ -362,9 +388,9 @@ impl SpeakerRoles {
                         .sum::<u64>()
                 })
                 .sum();
-            let in_pause = (over as f64) < OVER_TEACHER_SHARE * talk.max(1) as f64;
+            let in_pause = (over as f64) < OVER_FOCUS_SHARE * talk.max(1) as f64;
             let start = st.first().map_or(0, |s| s.start_ms);
-            let answers = teacher
+            let answers = main
                 .iter()
                 .filter(|t| t.end_ms <= start + 500)
                 .max_by_key(|t| t.end_ms)
@@ -406,25 +432,45 @@ mod role_tests {
 
     #[test]
     fn short_remarks_are_side_talk_questions_and_presentations_are_not() {
-        let roles = SpeakerRoles {
-            teacher: 0,
-            classmates: vec![1, 2],
-            user_set: false,
+        let mut roles = SpeakerRoles {
+            focus: Some(0),
+            others: vec![1, 2],
+            ..Default::default()
         };
         assert!(roles.side_talk(&[]).is_empty());
         let segs = [
             seg(0, 0, 0, 20_000, "Today we look at enzymes."),
-            seg(1, 1, 5_000, 7_000, "did you bring the charger"), // over the teacher
+            seg(1, 1, 5_000, 7_000, "did you bring the charger"), // over the main speaker
             seg(2, 1, 21_000, 23_000, "lol same"),                // pause, not a question
             seg(3, 2, 24_000, 25_000, "Wait, page six?"),         // pause, question
             seg(4, 0, 26_000, 30_000, "Yes. Who knows what a catalyst is?"),
             seg(5, 1, 31_000, 32_500, "Something that speeds it up"), // answer
-            // Classmate 2 presents: 3 segments, 14 s with short gaps.
+            // Speaker 2 presents: 3 segments, 14 s with short gaps.
             seg(6, 2, 50_000, 55_000, "Our group measured"),
             seg(7, 2, 55_800, 60_000, "the reaction rate"),
             seg(8, 2, 61_000, 64_000, "at three temperatures."),
             seg(9, 0, 64_500, 80_000, "Good, thank you."),
         ];
         assert_eq!(roles.side_talk(&segs), vec![1, 2]);
+        assert_eq!(roles.kept_out(&segs), vec![1, 2]);
+        // Leaving speaker 2 out drops all they said; their remarks no
+        // longer count as side talk of their own.
+        roles.left_out = vec![2];
+        assert_eq!(roles.kept_out(&segs), vec![1, 2, 3, 6, 7, 8]);
+        // No focus: no side remarks, only the left-out speaker.
+        roles.focus = None;
+        assert_eq!(roles.kept_out(&segs), vec![3, 6, 7, 8]);
+    }
+
+    #[test]
+    fn roles_saved_by_earlier_versions_still_load() {
+        let old: SpeakerRoles =
+            serde_json::from_str(r#"{"teacher":1,"classmates":[0,2],"user_set":true}"#)
+                .unwrap_or_default();
+        assert_eq!(old.focus, Some(1));
+        assert_eq!(old.others, vec![0, 2]);
+        assert!(old.user_set && old.left_out.is_empty());
+        assert_eq!(old.default_name(1).as_deref(), Some("Main speaker"));
+        assert_eq!(old.default_name(0), None);
     }
 }

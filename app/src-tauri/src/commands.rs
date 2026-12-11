@@ -507,11 +507,18 @@ pub fn rename_speaker(
     Ok(())
 }
 
-/// Lecture recordings: the user says which speaker is the teacher; the
-/// others become classmates and the notes are regenerated.
+/// How much a speaker counts in the notes (main speaker, normal, left
+/// out); the notes are regenerated.
 #[tauri::command]
-pub fn set_teacher(state: State<'_, AppState>, id: String, label: u32) -> Cmd<()> {
-    state.svc()?.set_teacher(parse_id(&id)?, label)?;
+pub fn set_speaker_priority(
+    state: State<'_, AppState>,
+    id: String,
+    label: u32,
+    priority: dictate_service::SpeakerPriority,
+) -> Cmd<()> {
+    state
+        .svc()?
+        .set_speaker_priority(parse_id(&id)?, label, priority)?;
     rerun(state, id, "notes".into())
 }
 

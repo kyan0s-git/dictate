@@ -3,7 +3,7 @@
   import { ask, save } from "@tauri-apps/plugin-dialog";
   import { app } from "../lib/app.svelte";
   import { onShortcut } from "../lib/shortcuts";
-  import { api, clock, duration, stageName, errText, isSideTalk, languageName, plural, speakerName, stateLabel, type ExportFormat, type SessionDetail } from "../lib/api";
+  import { api, clock, duration, stageName, errText, isKeptOut, languageName, plural, speakerName, speakerPriority, stateLabel, type ExportFormat, type SessionDetail, type SpeakerPriority } from "../lib/api";
   import Icon from "./Icon.svelte";
 
   let { id, seekMs }: { id: string; seekMs?: number } = $props();
@@ -54,7 +54,7 @@
   async function processLater() {
     try {
       await api.processLater(id);
-      app.notify("Set aside. Finished steps are kept; press Process now when you want it processed.");
+      app.notify("Set aside until you press Process now.");
       await app.refresh();
       await load();
     } catch (e) {
@@ -218,17 +218,27 @@
     await load();
   }
 
-  const isLecture = $derived(d ? (d.template ?? d.note?.template) === "lecture" : false);
+  const PRIORITIES: [SpeakerPriority, string, string][] = [
+    ["focus", "Main speaker", "The notes centre on them. Others' short side remarks are left out; questions, answers and longer contributions stay in."],
+    ["normal", "Normal", "Counts like everyone else."],
+    ["leave_out", "Leave out of notes", "Kept in the transcript, never in the notes. For a TV or a conversation nearby."],
+  ];
+  let speakerMenu = $state<number | null>(null);
 
-  async function changeTeacher(e: Event) {
-    const label = Number((e.target as HTMLSelectElement).value);
+  async function setPriority(label: number, p: SpeakerPriority) {
+    speakerMenu = null;
+    if (!d || speakerPriority(d, label) === p) return;
     try {
-      await api.setTeacher(id, label);
+      await api.setSpeakerPriority(id, label, p);
       await load();
       app.notify("Regenerating notes…");
     } catch (err) {
       app.notify(errText(err), "error");
     }
+  }
+
+  function closeSpeakerMenu(e: Event) {
+    if (speakerMenu !== null && !(e.target as Element | null)?.closest?.(".spk-chip")) speakerMenu = null;
   }
 
   async function changeTemplate(e: Event) {
@@ -317,6 +327,8 @@
   }
 </script>
 
+<svelte:window onclick={closeSpeakerMenu} onkeydown={(e) => e.key === "Escape" && (speakerMenu = null)} />
+
 {#if error}
   <p role="alert">{error}</p>
 {:else if !d}
@@ -371,15 +383,13 @@
       <div>
         <strong>{d.wait === "later" ? "Set aside to process later" : "Waiting for power"}</strong>
         <p class="small muted">
-          {d.wait === "later"
-            ? "Nothing has been lost: the recording is saved, and finished steps are kept."
-            : "Processing starts when the computer is plugged in (Settings → Power). Finished steps are kept."}
+          {d.wait === "later" ? "Saved. Finished steps are kept." : "Starts when plugged in (Settings → Power)."}
         </p>
       </div>
       <button class="primary" onclick={processNow}>Process now</button>
     </div>
   {:else if busy || progress}
-    <div class="panel notice" aria-live="polite">
+    <div class="panel notice" aria-live="polite" title="You can close this window; processing continues and resumes after a restart.">
       <div class="row-notice">
         <strong>{procLabel}{progress ? `: ${stageName(progress.stage)}` : ""}</strong>
         {#if queued}
@@ -396,15 +406,11 @@
       {#if progress && progress.total > 1}
         <div class="bar" class:held={app.processingPaused}><div style="width: {Math.round((progress.done / progress.total) * 100)}%"></div></div>
       {/if}
-      <p class="small muted">
-        {#if procLabel === "Pausing…"}
-          It stops at the next safe point. Speaker detection and note writing finish the part they are on first.
-        {:else if app.processingPaused}
-          Nothing is lost, and it resumes exactly where it stopped, even after a restart. Pausing applies to all recordings.
-        {:else}
-          You can close this window. Processing continues, and resumes after a restart.
-        {/if}
-      </p>
+      {#if procLabel === "Pausing…"}
+        <p class="small muted" title="Speaker detection and note writing finish the part they are on first.">Stopping at the next safe point.</p>
+      {:else if app.processingPaused}
+        <p class="small muted" title="Pausing applies to all recordings, and lasts across restarts.">Resumes exactly where it stopped.</p>
+      {/if}
     </div>
   {/if}
 
@@ -421,19 +427,36 @@
       <dt>Speakers</dt>
       <dd>
         {#each speakers as s (s)}
-          <button class="sm speaker" onclick={() => renameSpeaker(s)} title="Rename this speaker">{speakerName(d, s)}<Icon name="pencil" size={12} /></button>
+          {@const p = speakerPriority(d, s)}
+          <div class="spk-chip">
+            <button
+              class="sm speaker"
+              class:focus={p === "focus"}
+              class:out={p === "leave_out"}
+              aria-haspopup="menu"
+              aria-expanded={speakerMenu === s}
+              title={p === "normal" ? "Rename, or choose how much they count in the notes" : PRIORITIES.find(([v]) => v === p)?.[2]}
+              onclick={() => (speakerMenu = speakerMenu === s ? null : s)}
+            >
+              {#if p === "focus"}<Icon name="star" size={12} />{:else if p === "leave_out"}<Icon name="eye-off" size={12} />{/if}
+              {speakerName(d, s)}<Icon name="chevron-down" size={12} />
+            </button>
+            {#if speakerMenu === s}
+              <div class="menu" role="menu">
+                <button role="menuitem" onclick={() => { speakerMenu = null; void renameSpeaker(s); }}><Icon name="pencil" size={14} />Rename…</button>
+                {#if speakers.length > 1}
+                  <hr />
+                  {#each PRIORITIES as [v, label, hint] (v)}
+                    <button role="menuitemradio" aria-checked={p === v} title={hint} disabled={busy} onclick={() => setPriority(s, v)}>
+                      <span class="tick">{#if p === v}<Icon name="check" size={14} />{/if}</span>{label}
+                    </button>
+                  {/each}
+                {/if}
+              </div>
+            {/if}
+          </div>
         {/each}
       </dd>
-      {#if isLecture && speakers.length > 1}
-        <dt><label for="teacher-sel">Teacher</label></dt>
-        <dd>
-          <select id="teacher-sel" class="sm" value={d.roles?.teacher ?? ""} onchange={changeTeacher} disabled={busy}>
-            {#if !d.roles}<option value="" disabled>Choose</option>{/if}
-            {#each speakers as s (s)}<option value={s}>{speakerName(d, s)}</option>{/each}
-          </select>
-          <span class="hint">Everyone else is a classmate. Their short side remarks stay out of the notes; questions, answers and longer contributions stay in.</span>
-        </dd>
-      {/if}
     {/if}
     {#if d.markers.length}
       <dt>Bookmarks</dt>
@@ -496,9 +519,8 @@
     <form class="panel fixbar" onsubmit={applyFix}>
       <label>Wrong<input bind:value={fixFind} placeholder="IEA" required /></label>
       <label>Right<input bind:value={fixReplace} placeholder="IAEA" required /></label>
-      <label class="inline small"><input type="checkbox" bind:checked={fixRemember} /> Remember for {app.workspace?.name ?? "this workspace"}</label>
+      <label class="inline small" title="Also corrects future recordings in this workspace (Settings → Vocabulary)"><input type="checkbox" bind:checked={fixRemember} /> Remember for {app.workspace?.name ?? "this workspace"}</label>
       <div class="row"><button class="primary" type="submit">Replace all</button><button type="button" class="ghost" onclick={() => (fixing = false)}>Cancel</button></div>
-      <p class="hint small">Fixes the transcript and notes of this recording. Remembered words are used to correct future recordings in this workspace (Settings → Vocabulary).</p>
     </form>
   {/if}
 
@@ -535,11 +557,11 @@
     <section class="panel transcript" role="tabpanel">
       {#if d.transcript}
         {#each d.transcript.segments as s (s.id)}
-          {@const aside = isSideTalk(d, s.id)}
+          {@const aside = isKeptOut(d, s.id)}
           <div class="seg" id="seg-{s.id}" class:active={activeSeg === s.id} class:aside>
             <button class="ghost ts" onclick={() => seek(s.start_ms)} title="Play from here">{clock(s.start_ms)}</button>
             <div>
-              <p class="spk">{speakerName(d, s.speaker)}{#if aside}<span class="aside-note" title="Kept in the transcript, left out of the lecture notes">Side remark</span>{/if}</p>
+              <p class="spk">{speakerName(d, s.speaker)}{#if aside}<span class="aside-note" title="Not in the notes">{s.speaker !== null && speakerPriority(d, s.speaker) === "leave_out" ? "Left out" : "Side remark"}</span>{/if}</p>
               <p class="words">
                 {#each s.words as w, i (i)}<span class="w {confClass(w.confidence)}" class:ov={w.overlap} title={w.confidence < 0.75 ? `Low confidence (${Math.round(w.confidence * 100)}%)` : w.overlap ? "Said while someone else was talking" : undefined}>{w.text}</span>{" "}{/each}
               </p>
@@ -581,7 +603,17 @@
   dt { color: var(--muted); font-size: 13px; }
   dt label { font-weight: 400; }
   dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .spk-chip { position: relative; }
+  .speaker { gap: 4px; }
   .speaker :global(.icon) { color: var(--muted); }
+  .speaker.focus { border-color: var(--accent); }
+  .speaker.focus :global(.icon:first-child) { color: var(--accent); }
+  .speaker.out { color: var(--muted); text-decoration: line-through; }
+  .menu { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; min-width: 200px; padding: 4px; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: var(--shadow-float); }
+  .menu button { justify-content: flex-start; gap: 8px; height: 32px; padding: 0 8px; font-size: 13px; font-weight: 400; border: 0; background: transparent; }
+  .menu button:hover:not(:disabled) { background: var(--raised); }
+  .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
+  .tick { width: 14px; display: inline-flex; color: var(--accent); }
   .mark { color: var(--accent); }
   .hint { color: var(--muted); font-size: 12px; line-height: 16px; max-width: 520px; }
   .tags { width: 280px; height: 28px; }
@@ -590,7 +622,6 @@
   .model-id { margin-right: 12px; }
   .fixbar { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 16px; margin-bottom: 24px; }
   .fixbar label:not(.inline) { display: flex; flex-direction: column; gap: 4px; width: 180px; }
-  .fixbar .hint { flex-basis: 100%; margin: 0; }
   .player { display: flex; align-items: center; gap: 16px; margin-bottom: 24px; }
   .player audio { flex: 1; min-width: 0; }
   .player label { white-space: nowrap; }

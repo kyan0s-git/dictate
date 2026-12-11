@@ -30,4 +30,4 @@ pub mod sync;
 #[cfg(feature = "capture")]
 pub mod capture_loop;
 
-pub use service::{Service, SessionDetail};
+pub use service::{Service, SessionDetail, SpeakerPriority};

@@ -701,18 +701,14 @@ impl Store {
         Ok(())
     }
 
-    /// Display names: names the user gave, else "Teacher" / "Classmate N"
-    /// for a lecture whose roles were worked out (see [`Store::speaker_roles`]).
+    /// Display names: names the user gave, else "Main speaker" for the
+    /// focus of the notes (see [`Store::speaker_roles`]).
     pub fn speaker_names(&self, id: SessionId) -> Result<Vec<(u32, String)>> {
         let mut names = self.speaker_display_names(id)?;
         if let Some(r) = self.speaker_roles(id)? {
-            let mut labels = r.classmates.clone();
-            labels.push(r.teacher);
-            for l in labels {
-                if !names.iter().any(|(x, _)| *x == l) {
-                    if let Some(n) = r.default_name(l) {
-                        names.push((l, n));
-                    }
+            if let Some(l) = r.focus.filter(|l| !names.iter().any(|(x, _)| x == l)) {
+                if let Some(n) = r.default_name(l) {
+                    names.push((l, n));
                 }
             }
             names.sort_by_key(|(l, _)| *l);
@@ -1200,25 +1196,23 @@ mod tests {
     }
 
     #[test]
-    fn lecture_roles_name_speakers_until_renamed() -> Result<()> {
+    fn the_main_speaker_is_named_until_renamed() -> Result<()> {
         let (mut s, sess) = store()?;
         assert!(s.speaker_names(sess.id)?.is_empty());
         let roles = SpeakerRoles {
-            teacher: 1,
-            classmates: vec![3, 0],
-            user_set: false,
+            focus: Some(1),
+            others: vec![3, 0],
+            ..Default::default()
         };
         s.set_speaker_roles(sess.id, Some(&roles))?;
         assert_eq!(s.speaker_roles(sess.id)?, Some(roles));
         s.rename_speaker(sess.id, 3, "Priya")?;
         assert_eq!(
             s.speaker_names(sess.id)?,
-            vec![
-                (0, "Classmate 1".to_string()),
-                (1, "Teacher".to_string()),
-                (3, "Priya".to_string()),
-            ]
+            vec![(1, "Main speaker".to_string()), (3, "Priya".to_string())]
         );
+        s.rename_speaker(sess.id, 1, "Dr Okafor")?;
+        assert_eq!(s.speaker_names(sess.id)?[0], (1, "Dr Okafor".to_string()));
         s.set_setting(&format!("template:{}", sess.id), "lecture")?;
         s.delete_session(sess.id)?;
         assert_eq!(s.setting(&format!("roles:{}", sess.id))?, None);

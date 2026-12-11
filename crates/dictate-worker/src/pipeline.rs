@@ -636,8 +636,11 @@ fn run_stages(
             .ok_or_else(|| DictateError::NotFound("final transcript".into()))?
     } else {
         store.upsert_job(id, "align", JobStatus::Running, None, None)?;
+        // Speaker priorities the user chose are kept as they are; the rest
+        // is worked out again below.
+        let user_roles = store.speaker_roles(id)?.filter(|r| r.user_set);
         if channel_aware {
-            store.set_speaker_roles(id, None)?;
+            store.set_speaker_roles(id, user_roles.as_ref())?;
         }
         let mut words: Vec<Word> = Vec::new();
         if channel_aware {
@@ -662,27 +665,28 @@ fn run_stages(
         } else {
             words = asr_cp.words.first().cloned().unwrap_or_default();
             let mut turns = diar.turns.clone();
-            // Lectures: tell the teacher from classmates near the computer.
-            // Roles the user chose are kept as they are.
-            let user_roles = store.speaker_roles(id)?.filter(|r| r.user_set);
-            let mut roles = if template_id != "lecture" {
-                None
-            } else if let Some(r) = user_roles {
+            // Lectures and talks: find the main speaker, told from people
+            // near the computer.
+            let mut roles = if let Some(r) = user_roles {
                 Some((r, Vec::new()))
+            } else if template_id != "lecture" {
+                None
             } else {
                 let emb = engines.diarizer.as_mut().and_then(|d| d.embedder());
                 crate::roles::lecture_roles(&turns, &audio[0], emb).unwrap_or_else(|e| {
-                    tracing::warn!(code = %e.code(), "lecture roles failed");
+                    tracing::warn!(code = %e.code(), "finding the main speaker failed");
                     None
                 })
             };
             if let Some((r, merge)) = &mut roles {
-                for t in &mut turns {
-                    if merge.contains(&t.speaker.0) {
-                        t.speaker = SpeakerId(r.teacher);
+                if let Some(focus) = r.focus {
+                    for t in &mut turns {
+                        if merge.contains(&t.speaker.0) {
+                            t.speaker = SpeakerId(focus);
+                        }
                     }
                 }
-                // Classmates the diarizer left inside the teacher's turns.
+                // Other people the diarizer left inside the main speaker's turns.
                 if let Some(emb) = engines
                     .diarizer
                     .as_mut()
@@ -690,8 +694,8 @@ fn run_stages(
                     .and_then(|d| d.embedder())
                 {
                     match crate::roles::find_classmates(&mut turns, r, &audio[0], emb) {
-                        Ok(n) => tracing::info!(n, "classmate remarks found in teacher turns"),
-                        Err(e) => tracing::warn!(code = %e.code(), "classmate search failed"),
+                        Ok(n) => tracing::info!(n, "remarks found in the main speaker's turns"),
+                        Err(e) => tracing::warn!(code = %e.code(), "remark search failed"),
                     }
                 }
             }
@@ -752,23 +756,23 @@ fn run_stages(
             }),
             None => "Unknown".into(),
         };
-        // Lecture notes leave out classmates' side talk; their questions,
-        // answers and longer contributions (a presentation) stay in.
-        let side: Vec<u32> = store
+        // Speaker priorities: left-out speakers never reach the notes, and
+        // with a main speaker the others' side remarks stay out too; their
+        // questions, answers and longer contributions stay in.
+        let kept_out: Vec<u32> = store
             .speaker_roles(id)?
-            .filter(|_| template.id == "lecture")
-            .map(|r| r.side_talk(&doc.segments))
+            .map(|r| r.kept_out(&doc.segments))
             .unwrap_or_default();
         let segments: Vec<_> = doc
             .segments
             .iter()
-            .filter(|s| !side.contains(&s.id))
+            .filter(|s| !kept_out.contains(&s.id))
             .cloned()
             .collect();
         if segments.len() < doc.segments.len() {
             tracing::info!(
                 left_out = doc.segments.len() - segments.len(),
-                "classmates' side talk left out of lecture notes"
+                "segments left out of the notes by speaker priority"
             );
         }
         let input = NotesInput {

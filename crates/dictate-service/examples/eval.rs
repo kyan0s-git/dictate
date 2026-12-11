@@ -491,7 +491,7 @@ fn score_roles(
         .and_then(|s| serde_json::from_str(&s).ok());
     let hyp_teacher = hyp_roles
         .as_ref()
-        .and_then(|r| r["teacher"].as_u64())
+        .and_then(|r| r["focus"].as_u64())
         .map(|t| t as u32);
     v["roles"] = hyp_roles.unwrap_or(Value::Null);
     if let Ok(teacher_ref) = std::fs::read_to_string(sets.join(format!("{name}.teacher.txt"))) {

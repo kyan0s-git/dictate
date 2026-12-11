@@ -86,7 +86,7 @@ pub fn run() {
             commands::rename_session,
             commands::set_tags,
             commands::rename_speaker,
-            commands::set_teacher,
+            commands::set_speaker_priority,
             commands::set_template,
             commands::list_templates,
             commands::rerun,

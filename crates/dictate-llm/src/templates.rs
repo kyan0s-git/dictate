@@ -29,7 +29,7 @@ impl Template {
     pub fn builtin(id: &str) -> Option<Template> {
         let (name, sections) = match id {
             "lecture" => (
-                "Lecture",
+                "Lecture or talk",
                 vec![
                     s(
                         "key_points",

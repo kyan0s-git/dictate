@@ -65,10 +65,10 @@ export interface SessionDetail {
   jobs: JobRow[];
   markers: [number, string][];
   template: string | null;
-  /** Lecture recordings: the teacher's speaker label and the classmates'. */
-  roles: { teacher: number; classmates: number[]; user_set?: boolean } | null;
-  /** Segments that are classmates' side talk (dimmed, left out of the notes). */
-  side_talk: number[];
+  /** Speaker priorities: the main speaker the notes centre on, and who is left out of them. */
+  roles: { focus: number | null; others: number[]; left_out?: number[]; user_set?: boolean } | null;
+  /** Segments the notes leave out (shown dimmed): side remarks, and left-out speakers. */
+  kept_out: number[];
   wait: "power" | "later" | null;
   energy: EnergyReport | null;
   clean_audio: boolean;
@@ -130,7 +130,8 @@ export const api = {
   search: (query: string) => invoke<SearchHit[]>("search", { query }),
   renameSession: (id: string, title: string) => invoke<void>("rename_session", { id, title }),
   setTags: (id: string, tags: string[]) => invoke<void>("set_tags", { id, tags }),
-  setTeacher: (id: string, label: number) => invoke<void>("set_teacher", { id, label }),
+  setSpeakerPriority: (id: string, label: number, priority: SpeakerPriority) =>
+    invoke<void>("set_speaker_priority", { id, label, priority }),
   renameSpeaker: (id: string, label: number, name: string) => invoke<void>("rename_speaker", { id, label, name }),
   listTemplates: () => invoke<[string, string][]>("list_templates"),
   setTemplate: (id: string, template: string) => invoke<void>("set_template", { id, template }),
@@ -250,9 +251,18 @@ export function roleName(role: string): string {
   return ROLE_LABEL[role] ?? role.replaceAll("_", " ");
 }
 
-/** A classmate's side talk in a lecture: shown dimmed and kept out of the notes. */
-export function isSideTalk(d: SessionDetail, segId: number): boolean {
-  return d.side_talk.includes(segId);
+/** How much a speaker counts in the notes. */
+export type SpeakerPriority = "focus" | "normal" | "leave_out";
+
+export function speakerPriority(d: SessionDetail, label: number): SpeakerPriority {
+  if (d.roles?.focus === label) return "focus";
+  if (d.roles?.left_out?.includes(label)) return "leave_out";
+  return "normal";
+}
+
+/** A segment the notes leave out: shown dimmed in the transcript. */
+export function isKeptOut(d: SessionDetail, segId: number): boolean {
+  return d.kept_out.includes(segId);
 }
 
 export function speakerName(d: SessionDetail, label: number | null): string {

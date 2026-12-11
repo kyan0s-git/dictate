@@ -1,5 +1,7 @@
-//! Teacher vs classmates in a lecture recording (single channel, lecture
-//! template).
+//! The main speaker of a lecture or talk (single channel, Lecture template),
+//! told from people near the computer. Described here for a class, the
+//! case it was tuned on: the teacher is the main speaker (`focus`), and
+//! classmates are the others.
 //!
 //! A laptop recording a class hears the teacher from across the room —
 //! reverberant, quieter, talking most of the time in long turns — and the
@@ -155,9 +157,9 @@ pub fn lecture_roles(
     );
     Ok(Some((
         SpeakerRoles {
-            teacher,
-            classmates,
-            user_set: false,
+            focus: Some(teacher),
+            others: classmates,
+            ..Default::default()
         },
         merge,
     )))
@@ -236,12 +238,14 @@ pub fn find_classmates(
     pcm: &[f32],
     emb: &mut dyn Embedder,
 ) -> Result<usize> {
-    let teacher = roles.teacher;
+    let Some(teacher) = roles.focus else {
+        return Ok(0);
+    };
     let Some(t_voice) = centroid(turns, teacher, pcm, emb)? else {
         return Ok(0);
     };
     let mut mates: Vec<(u32, Vec<f32>)> = Vec::new();
-    for &c in &roles.classmates {
+    for &c in &roles.others {
         if let Some(v) = centroid(turns, c, pcm, emb)? {
             mates.push((c, v));
         }
@@ -332,7 +336,7 @@ pub fn find_classmates(
                 let l = next_label;
                 next_label += 1;
                 new_mates.push((l, voice));
-                roles.classmates.push(l);
+                roles.others.push(l);
                 l
             }
         };
@@ -391,7 +395,7 @@ pub fn find_classmates(
     out.extend(found);
     out.sort_by_key(|t| t.start_ms);
     *turns = out;
-    roles.classmates.sort_unstable();
+    roles.others.sort_unstable();
     Ok(n)
 }
 
@@ -435,8 +439,8 @@ mod tests {
             .ok()
             .flatten()
             .unwrap_or_default();
-        assert_eq!(r.teacher, 1);
-        assert_eq!(r.classmates, vec![0, 2]);
+        assert_eq!(r.focus, Some(1));
+        assert_eq!(r.others, vec![0, 2]);
         assert!(merge.is_empty());
     }
 
@@ -453,12 +457,12 @@ mod tests {
         put(&mut p, 51_000, 53_000, 0.3, true);
         let (r, merge) = lecture_roles(&turns, &p, Some(&mut SignVoice))?.unwrap_or_default();
         assert_eq!(
-            (r.teacher, r.classmates.clone(), merge),
-            (0, vec![2], vec![1])
+            (r.focus, r.others.clone(), merge),
+            (Some(0), vec![2], vec![1])
         );
         // Without a way to compare voices nothing is merged.
         let (r, merge) = lecture_roles(&turns, &p, None)?.unwrap_or_default();
-        assert_eq!((r.classmates, merge), (vec![1, 2], vec![]));
+        assert_eq!((r.others, merge), (vec![1, 2], vec![]));
         Ok(())
     }
 
@@ -474,7 +478,7 @@ mod tests {
         let mut p = vec![0.3f32; 60 * 16_000];
         put(&mut p, 30_000, 45_000, 0.3, true);
         let (r, merge) = lecture_roles(&turns, &p, Some(&mut SignVoice))?.unwrap_or_default();
-        assert_eq!((r.teacher, r.classmates, merge), (0, vec![1], vec![]));
+        assert_eq!((r.focus, r.others, merge), (Some(0), vec![1], vec![]));
         Ok(())
     }
 
@@ -516,13 +520,13 @@ mod tests {
             turn(44_000, 58_000, 0),
         ];
         let mut roles = SpeakerRoles {
-            teacher: 0,
-            classmates: vec![1],
-            user_set: false,
+            focus: Some(0),
+            others: vec![1],
+            ..Default::default()
         };
         let n = find_classmates(&mut turns, &mut roles, &p, &mut SignVoice)?;
         assert_eq!(n, 1);
-        assert_eq!(roles.classmates, vec![1]);
+        assert_eq!(roles.others, vec![1]);
         let mate: Vec<_> = turns.iter().filter(|t| t.speaker.0 == 1).collect();
         assert_eq!(mate.len(), 2);
         assert!(
@@ -546,7 +550,10 @@ mod tests {
         // The turn ends 1.2 s into a remark: off the hop grid.
         put(&mut p, 26_800, 29_300, 0.3, true);
         let mut turns = vec![turn(0, 29_300, 0), turn(31_000, 58_000, 0)];
-        let mut roles = SpeakerRoles::default();
+        let mut roles = SpeakerRoles {
+            focus: Some(0),
+            ..Default::default()
+        };
         assert_eq!(
             find_classmates(&mut turns, &mut roles, &p, &mut SignVoice)?,
             1
@@ -567,16 +574,16 @@ mod tests {
         put(&mut p, 32_000, 35_000, 0.3, true);
         let mut turns = vec![turn(0, 58_000, 0)];
         let mut roles = SpeakerRoles {
-            teacher: 0,
-            classmates: vec![],
-            user_set: false,
+            focus: Some(0),
+            others: vec![],
+            ..Default::default()
         };
         assert_eq!(
             find_classmates(&mut turns, &mut roles, &p, &mut SignVoice)?,
             2
         );
         // Both remarks sound alike: one new classmate.
-        assert_eq!(roles.classmates, vec![1]);
+        assert_eq!(roles.others, vec![1]);
         assert_eq!(turns.iter().filter(|t| t.speaker.0 == 1).count(), 2);
         Ok(())
     }
@@ -586,7 +593,10 @@ mod tests {
         let mut p = room();
         put(&mut p, 12_000, 18_000, 0.3, false); // louder, same voice
         let mut turns = vec![turn(0, 58_000, 0)];
-        let mut roles = SpeakerRoles::default();
+        let mut roles = SpeakerRoles {
+            focus: Some(0),
+            ..Default::default()
+        };
         assert_eq!(
             find_classmates(&mut turns, &mut roles, &p, &mut SignVoice)?,
             0

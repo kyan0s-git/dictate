@@ -302,7 +302,7 @@
       </label>
       <label>Notes template
         <select bind:value={defaultTemplate} onchange={() => set("default_template", defaultTemplate)}>
-          <option value="auto">By workspace type (lecture for courses, meeting otherwise)</option>
+          <option value="auto" title="Lecture or talk for courses, Meeting otherwise">By workspace type</option>
           {#each templates as [tid, name] (tid)}<option value={tid}>{name}</option>{/each}
         </select>
       </label>
@@ -369,7 +369,7 @@
       <div><button onclick={backup}>Back up library now</button></div>
       <p class="muted small">Backups are encrypted with the same key as your library.</p>
     {:else if current === "sync"}
-      <div class="sec-head"><h2>Sync to folder</h2><p class="secondary">Keep a Markdown note of every finished recording in a folder: an Obsidian vault, a Logseq graph, a notes repository or anywhere else. Notes are updated when a recording is processed, renamed, tagged or corrected.</p></div>
+      <div class="sec-head"><h2>Sync to folder</h2><p class="secondary" title="Notes are updated when a recording is processed, renamed, tagged or corrected.">A Markdown note of each finished recording, kept in a folder such as an Obsidian vault.</p></div>
       {#if syncDir}
         <p class="path"><code>{syncDir}</code></p>
         <div class="row">

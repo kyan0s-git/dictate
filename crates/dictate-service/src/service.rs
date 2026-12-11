@@ -8,13 +8,24 @@ use dictate_core::{
 use dictate_crypto::Key;
 use dictate_store::{now_ms, JobRow, SessionRow, Store, StoredNote};
 use dictate_worker::paths::{exists, AppPaths};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, MutexGuard};
 
 pub struct Service {
     pub paths: AppPaths,
     master: Key,
     store: Mutex<Store>,
+}
+
+/// How much a speaker counts in a recording's notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeakerPriority {
+    /// The main speaker: the notes centre on them.
+    Focus,
+    Normal,
+    /// Kept in the transcript, never in the notes.
+    LeaveOut,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -27,11 +38,12 @@ pub struct SessionDetail {
     pub jobs: Vec<JobRow>,
     pub markers: Vec<(u64, String)>,
     pub template: Option<String>,
-    /// Lecture recordings: which speaker is the teacher, which are classmates.
+    /// Speaker priorities: the main speaker the notes centre on, and
+    /// speakers left out of the notes.
     pub roles: Option<dictate_core::SpeakerRoles>,
-    /// Lecture recordings: ids of the segments that are classmates' side
-    /// talk (shown dimmed, left out of the notes).
-    pub side_talk: Vec<u32>,
+    /// Ids of the segments the notes leave out: side remarks while there is
+    /// a main speaker, and everything said by left-out speakers.
+    pub kept_out: Vec<u32>,
     /// Why a `waiting` session waits: "power" or "later".
     pub wait: Option<String>,
     /// Per-stage processing time and the engines used (the energy report).
@@ -279,8 +291,8 @@ impl Service {
             None => (None, None),
         };
         let roles = store.speaker_roles(id)?;
-        let side_talk = match (&roles, &transcript) {
-            (Some(r), Some(t)) => r.side_talk(&t.segments),
+        let kept_out = match (&roles, &transcript) {
+            (Some(r), Some(t)) => r.kept_out(&t.segments),
             _ => Vec::new(),
         };
         Ok(SessionDetail {
@@ -293,7 +305,7 @@ impl Service {
             markers: store.markers(id)?,
             template: store.setting(&format!("template:{id}"))?,
             roles,
-            side_talk,
+            kept_out,
             wait: store.setting(&format!("wait:{id}"))?,
             energy: store
                 .setting(&format!("energy:{id}"))?
@@ -302,35 +314,42 @@ impl Service {
         })
     }
 
-    /// The user says `label` is the teacher (a lecture whose roles were
-    /// guessed wrong, or a recording that had none): every other speaker in
-    /// the transcript becomes a classmate, and later processing keeps this.
-    /// The caller regenerates the notes.
-    pub fn set_teacher(&self, id: SessionId, label: u32) -> Result<()> {
+    /// The user sets how much `label` counts in the notes: the main speaker
+    /// (at most one; the notes centre on them and leave out others' side
+    /// remarks), normal, or left out entirely. Later processing keeps these
+    /// choices. The caller regenerates the notes.
+    pub fn set_speaker_priority(
+        &self,
+        id: SessionId,
+        label: u32,
+        priority: SpeakerPriority,
+    ) -> Result<()> {
         let store = self.store()?;
-        let mut labels: Vec<u32> = store
-            .latest_transcript(id)?
-            .map(|(_, d)| {
-                d.segments
-                    .iter()
-                    .filter_map(|s| s.speaker.map(|x| x.0))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if let Some(r) = store.speaker_roles(id)? {
-            labels.push(r.teacher);
-            labels.extend(r.classmates);
-        }
-        labels.sort_unstable();
-        labels.dedup();
-        if !labels.contains(&label) {
+        let known = store.latest_transcript(id)?.is_some_and(|(_, d)| {
+            d.segments
+                .iter()
+                .any(|s| s.speaker.is_some_and(|x| x.0 == label))
+        });
+        let mut roles = store.speaker_roles(id)?.unwrap_or_default();
+        if !known && roles.focus != Some(label) && !roles.others.contains(&label) {
             return Err(DictateError::NotFound(format!("speaker {label}")));
         }
-        let roles = dictate_core::SpeakerRoles {
-            teacher: label,
-            classmates: labels.into_iter().filter(|&l| l != label).collect(),
-            user_set: true,
-        };
+        roles.left_out.retain(|&l| l != label);
+        if roles.focus == Some(label) {
+            roles.focus = None;
+        }
+        match priority {
+            SpeakerPriority::Focus => {
+                if let Some(old) = roles.focus.replace(label) {
+                    roles.others.push(old);
+                }
+                roles.others.retain(|&l| l != label);
+            }
+            SpeakerPriority::Normal => {}
+            SpeakerPriority::LeaveOut => roles.left_out.push(label),
+        }
+        roles.left_out.sort_unstable();
+        roles.user_set = true;
         store.set_speaker_roles(id, Some(&roles))
     }
 
@@ -634,7 +653,7 @@ mod tests {
     }
 
     #[test]
-    fn the_user_can_set_the_teacher_and_side_talk_follows() -> Result<()> {
+    fn the_user_sets_speaker_priorities_and_the_notes_follow() -> Result<()> {
         use dictate_core::transcript::{Segment, TranscriptDoc, Word};
         use dictate_core::{SpeakerId, SpeakerRoles, TranscriptKind};
         let d = tempfile::tempdir()?;
@@ -656,7 +675,7 @@ mod tests {
             language: None,
             model_ids: vec![],
             segments: vec![
-                seg(0, 0, 0, 30_000, "Lecture."),
+                seg(0, 0, 0, 30_000, "Talk."),
                 seg(1, 1, 10_000, 12_000, "psst"),
                 seg(2, 2, 31_000, 33_000, "hm"),
             ],
@@ -664,24 +683,34 @@ mod tests {
         };
         svc.store()?
             .save_transcript(id, TranscriptKind::Final, &doc)?;
-        // Guessed wrong: speaker 2 taken for the teacher.
+        // Guessed wrong: speaker 2 taken for the main speaker.
         svc.store()?.set_speaker_roles(
             id,
             Some(&SpeakerRoles {
-                teacher: 2,
-                classmates: vec![0, 1],
-                user_set: false,
+                focus: Some(2),
+                others: vec![0, 1],
+                ..Default::default()
             }),
         )?;
-        svc.set_teacher(id, 0)?;
+        svc.set_speaker_priority(id, 0, SpeakerPriority::Focus)?;
         let det = svc.detail(id)?;
         let r = det.roles.unwrap_or_default();
-        assert_eq!((r.teacher, r.classmates, r.user_set), (0, vec![1, 2], true));
-        assert_eq!(det.speakers[0], (0, "Teacher".to_string()));
-        // "psst" over the teacher is side talk; "hm" in a pause is not a
-        // question or an answer either.
-        assert_eq!(det.side_talk, vec![1, 2]);
-        assert!(svc.set_teacher(id, 9).is_err());
+        assert_eq!((r.focus, r.user_set), (Some(0), true));
+        assert_eq!(det.speakers[0], (0, "Main speaker".to_string()));
+        // "psst" over the main speaker is a side remark; "hm" in a pause is
+        // not a question or an answer either.
+        assert_eq!(det.kept_out, vec![1, 2]);
+        // Nobody in focus: everything counts.
+        svc.set_speaker_priority(id, 0, SpeakerPriority::Normal)?;
+        let det = svc.detail(id)?;
+        assert_eq!(det.roles.and_then(|r| r.focus), None);
+        assert!(det.kept_out.is_empty() && det.speakers.is_empty());
+        // A left-out speaker is dropped whatever they say.
+        svc.set_speaker_priority(id, 0, SpeakerPriority::LeaveOut)?;
+        assert_eq!(svc.detail(id)?.kept_out, vec![0]);
+        assert!(svc
+            .set_speaker_priority(id, 9, SpeakerPriority::Focus)
+            .is_err());
         Ok(())
     }
 

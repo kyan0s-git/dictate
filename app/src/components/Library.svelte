@@ -280,7 +280,7 @@
 {:else if app.sessions.length === 0}
   <div class="panel empty">
     <h2>No recordings yet</h2>
-    <p class="secondary">Record a class or meeting, or import an audio or video file you already have. Everything is transcribed on this computer.</p>
+    <p class="secondary">Record, or import an audio or video file. Everything is transcribed on this computer.</p>
     <div class="row"><button class="rec" onclick={() => (app.view = { name: "record" })}><Icon name="mic" />New recording</button><button onclick={importFiles}><Icon name="import" />Import</button></div>
   </div>
 {:else}
