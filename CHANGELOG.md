@@ -13,6 +13,7 @@ All notable changes to Dictate. Generated from conventional commits by scripts/b
   - Choices are kept when the recording is processed again, including recordings of your mic plus system audio.
 - Neutral speaker names: the main speaker is called "Main speaker" (not "Teacher"), and nobody is called "Classmate". Roles saved by 0.3.0 load as the main speaker.
 - Shorter text on the recording page; explanations moved into tooltips. The Lecture template is now "Lecture or talk".
+- Settings → Vocabulary now says that the list belongs to the workspace it names, and that each workspace has its own.
 
 ### Fixes
 

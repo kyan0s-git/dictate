@@ -351,7 +351,7 @@
         <div><button class="primary" onclick={savePolicy}>Save policy</button></div>
       {/if}
     {:else if current === "vocab"}
-      <div class="sec-head"><h2>Vocabulary</h2><p class="secondary">Names, jargon and acronyms used in {app.workspace?.name}, one per line. Used to correct words the recognizer was unsure of.</p></div>
+      <div class="sec-head"><h2>Vocabulary</h2><p class="secondary">Add names, jargon and acronyms, one per line, so Dictate spells them correctly. This list is only for {app.workspace ? `your workspace “${app.workspace.name}”` : "the current workspace"}; each workspace has its own.</p></div>
       <textarea rows="12" bind:value={vocab}></textarea>
       <div><button class="primary" onclick={() => set(`vocab:${app.workspaceId}`, vocab)}>Save</button></div>
     {:else if current === "storage"}
