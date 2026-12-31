@@ -10,6 +10,10 @@
   folder, and the new version upgrades the database in place the first time it
   opens it.
 
+  Once the installed app is checked, the build files and the dependencies the
+  build downloaded into this checkout are deleted. If anything fails they
+  stay, so a second try is quick. When there is nothing new, nothing happens.
+
   Needs: Rust (rustup), Node 22+, CMake, Git, and the Visual Studio Build Tools
   with "Desktop development with C++".
 
@@ -18,6 +22,12 @@
 
 .PARAMETER BuildOnly
   Build the installer but do not install it.
+
+.PARAMETER Keep
+  Keep the build files (the next upgrade is faster).
+
+.PARAMETER Force
+  Build and install even if this version is installed.
 
 .PARAMETER AllowDowngrade
   Install even if the installed version is newer.
@@ -53,6 +63,8 @@
 param(
   [switch]$NoPull,
   [switch]$BuildOnly,
+  [switch]$Keep,
+  [switch]$Force,
   [switch]$AllowDowngrade,
   [switch]$Clean,
   [switch]$Uninstall,
@@ -135,6 +147,12 @@ function Remove-Paths([string]$label, [string[]]$paths) {
   }
 }
 
+# What a build leaves in the checkout.
+$BuildFiles = @('target', 'node_modules', 'app\node_modules', 'app\dist', 'app\.svelte-kit',
+  'app\src-tauri\binaries', 'app\src-tauri\gen', 'sidecars\dictate-ane\.build',
+  'sidecars\dictate-ane\.swiftpm', 'sidecars\dictate-ane\Package.resolved') |
+  ForEach-Object { Join-Path $Root $_ }
+
 function Invoke-CleanCheckout {
   Say 'Cleaning the checkout (builds and downloaded dependencies)'
   $models = @()
@@ -142,11 +160,7 @@ function Invoke-CleanCheckout {
   if (Test-Path $modelsDir) {
     $models = @(Get-ChildItem -LiteralPath $modelsDir -Directory | Where-Object Name -ne 'manifest' | ForEach-Object FullName)
   }
-  $paths = @('target', 'node_modules', 'app\node_modules', 'app\dist', 'app\.svelte-kit',
-    'app\src-tauri\binaries', 'app\src-tauri\gen', 'sidecars\dictate-ane\.build',
-    'sidecars\dictate-ane\.swiftpm', 'sidecars\dictate-ane\Package.resolved') |
-    ForEach-Object { Join-Path $Root $_ }
-  Remove-Paths "Build output and dependencies in $Root" (@($paths) + $models)
+  Remove-Paths "Build output and dependencies in $Root" (@($BuildFiles) + $models)
   Remove-Paths 'Neural Engine check results' @((Join-Path $Root 'mac-check'))
   Invoke-Quiet git @('-C', $Root, 'checkout', '--', 'app/src-tauri/tauri.release.conf.json') | Out-Null
 }
@@ -274,16 +288,18 @@ if (-not $NoPull) {
 $NewVersion = (Get-Content (Join-Path $Root 'app\src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json).version
 
 # ---- 4. Installed version ---------------------------------------------------
-$OldVersion = $null
+function Get-InstalledVersion {
+  $entry = Get-ItemProperty $uninstallKeys -ErrorAction SilentlyContinue |
+    Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Dictate' } |
+    Select-Object -First 1
+  if ($entry -and $entry.PSObject.Properties['DisplayVersion']) { $entry.DisplayVersion }
+}
 $uninstallKeys = @(
   'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
   'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
   'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
 )
-$entry = Get-ItemProperty $uninstallKeys -ErrorAction SilentlyContinue |
-  Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Dictate' } |
-  Select-Object -First 1
-if ($entry -and $entry.PSObject.Properties['DisplayVersion']) { $OldVersion = $entry.DisplayVersion }
+$OldVersion = Get-InstalledVersion
 
 if ($OldVersion) {
   Write-Host "Installed: Dictate $OldVersion   This checkout: Dictate $NewVersion"
@@ -292,6 +308,16 @@ if ($OldVersion) {
   }
 } else {
   Write-Host "No installed Dictate found; this checkout is Dictate $NewVersion."
+}
+
+# Nothing to do if this very commit is what was installed last.
+$marker = "$(Invoke-Quiet git @('rev-parse', '--git-path', 'setup-installed'))"
+$commit = ''
+if ($marker -and -not (Invoke-Quiet git @('status', '--porcelain', '--untracked-files=no'))) { $commit = "$(Invoke-Quiet git @('rev-parse', 'HEAD'))" }
+if (-not $BuildOnly -and -not $Force -and $commit -and $OldVersion -eq $NewVersion -and
+  (Test-Path -LiteralPath $marker) -and "$(Get-Content -LiteralPath $marker)".Trim() -eq $commit) {
+  Say 'Dictate is up to date'
+  exit 0
 }
 
 # ---- 5. Build -----------------------------------------------------------------
@@ -369,6 +395,19 @@ Say "Installing Dictate $NewVersion"
 # %APPDATA%\dev.dictate.app alone.
 $p = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait -PassThru
 if ($p.ExitCode -ne 0) { Die "The installer failed (exit $($p.ExitCode)). Your previous install and library are unchanged." }
+
+# ---- 8. Check the installed app, then delete the build ---------------------------
+if ((Get-InstalledVersion) -ne $NewVersion) { Die "Windows does not list Dictate $NewVersion as installed. The build files are kept." }
+if ($commit) { Set-Content -LiteralPath $marker -Value $commit -Encoding Ascii }
+if (-not $Keep) {
+  Say 'Deleting the build files and downloaded dependencies'
+  foreach ($p in $BuildFiles) {
+    if (-not (Test-Path -LiteralPath $p)) { continue }
+    $size = Get-SizeText $p
+    try { Remove-Item -LiteralPath $p -Recurse -Force; Write-Host "  $p ($size)" }
+    catch { Warn "$p is still in use. You can delete it yourself." }
+  }
+}
 
 Say "Dictate $NewVersion is installed"
 Write-Host "Your library: $DataDir (unchanged)"

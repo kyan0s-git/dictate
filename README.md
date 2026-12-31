@@ -82,7 +82,15 @@ powershell -ExecutionPolicy Bypass -File scripts\upgrade.ps1
 4. builds the app;
 5. copies the library database and key file to
    `backups/pre-upgrade-<old>-to-<new>-<time>/` in the data folder;
-6. installs over the old app.
+6. installs over the old app;
+7. checks the installed app, then deletes the build files and downloaded
+   dependencies from this checkout. `--keep` (`-Keep`) leaves them.
+
+It stops early when the installed app is already this version. `--force`
+(`-Force`) builds it anyway.
+
+On a new computer you can also run `sh setup.sh` (Windows: `setup.ps1`), which
+does the same without looking for a newer version first.
 
 The scripts install to these places:
 

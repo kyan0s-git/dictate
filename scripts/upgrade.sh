@@ -12,12 +12,18 @@
 # backups/pre-upgrade-<old>-to-<new>-<time>/ folder, and the new version
 # upgrades the database in place the first time it opens it.
 #
+# Once the installed app is checked, the build files and the dependencies the
+# build downloaded into this checkout are deleted. If anything fails they
+# stay, so a second try is quick. When there is nothing new, nothing happens.
+#
 # Options:
 #   --no-pull          build the checkout as it is (default: git pull --ff-only)
 #   --build-only       build the installer but do not install it
 #   --bundle KIND      Linux: deb, rpm or appimage (default: from the system)
 #   --dest DIR         macOS: where Dictate.app goes (default: /Applications,
 #                      or ~/Applications if that is not writable)
+#   --keep             keep the build files (the next upgrade is faster)
+#   --force            build and install even if this version is installed
 #   --allow-downgrade  install even if the installed version is newer
 #   -h, --help         show this help
 #
@@ -44,7 +50,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IDENTIFIER="dev.dictate.app"
 PROCESSES=(dictate-app dictate-worker dictate-llm-host dictate-ane)
 
-PULL=1 INSTALL=1 BUNDLE="" DEST="" ALLOW_DOWNGRADE=0
+PULL=1 INSTALL=1 KEEP=0 FORCE=0 BUNDLE="" DEST="" ALLOW_DOWNGRADE=0
 MODE=upgrade DELETE_LIBRARY=0 REMOVE_CHECKOUT=0 YES=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -52,13 +58,15 @@ while [ $# -gt 0 ]; do
     --build-only) INSTALL=0 ;;
     --bundle) BUNDLE="${2:-}"; shift ;;
     --dest) DEST="${2:-}"; shift ;;
+    --keep) KEEP=1 ;;
+    --force) FORCE=1 ;;
     --allow-downgrade) ALLOW_DOWNGRADE=1 ;;
     --clean) MODE=clean ;;
     --uninstall) MODE=uninstall ;;
     --delete-library) DELETE_LIBRARY=1 ;;
     --remove-checkout) REMOVE_CHECKOUT=1 ;;
     --yes|-y) YES=1 ;;
-    -h|--help) sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,48p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -111,6 +119,14 @@ remove_paths() { # label path... : remove what exists, after one question
   fi
 }
 
+# What a build leaves in the checkout.
+BUILD_FILES=(
+  "$ROOT/target" "$ROOT/node_modules" "$ROOT/app/node_modules" "$ROOT/app/dist"
+  "$ROOT/app/.svelte-kit" "$ROOT/app/src-tauri/binaries" "$ROOT/app/src-tauri/gen"
+  "$ROOT/sidecars/dictate-ane/.build" "$ROOT/sidecars/dictate-ane/.swiftpm"
+  "$ROOT/sidecars/dictate-ane/Package.resolved"
+)
+
 clean_checkout() {
   say "Cleaning the checkout (builds and downloaded dependencies)"
   local models=()
@@ -119,10 +135,7 @@ clean_checkout() {
       < <(find "$ROOT/models" -mindepth 1 -maxdepth 1 -type d ! -name manifest -print0)
   fi
   remove_paths "Build output and dependencies in $ROOT" \
-    "$ROOT/target" "$ROOT/node_modules" "$ROOT/app/node_modules" "$ROOT/app/dist" \
-    "$ROOT/app/.svelte-kit" "$ROOT/app/src-tauri/binaries" "$ROOT/app/src-tauri/gen" \
-    "$ROOT/sidecars/dictate-ane/.build" "$ROOT/sidecars/dictate-ane/.swiftpm" \
-    "$ROOT/sidecars/dictate-ane/Package.resolved" ${models[@]+"${models[@]}"}
+    "${BUILD_FILES[@]}" ${models[@]+"${models[@]}"}
   remove_paths "Neural Engine check results" "$ROOT/mac-check"
   # A build may have added the helper to the release config; restore it.
   git -C "$ROOT" checkout -- app/src-tauri/tauri.release.conf.json 2>/dev/null || true
@@ -310,6 +323,16 @@ else
   echo "No installed Dictate found; this checkout is Dictate $NEW_VERSION."
 fi
 
+# Nothing to do if this very commit is what was installed last.
+MARKER="$(git rev-parse --git-path setup-installed 2>/dev/null || true)"
+COMMIT=""
+if [ -n "$MARKER" ] && [ -z "$(git status --porcelain --untracked-files=no)" ]; then COMMIT="$(git rev-parse HEAD)"; fi
+if [ "$INSTALL" = 1 ] && [ "$FORCE" = 0 ] && [ -n "$COMMIT" ] && [ "$OLD_VERSION" = "$NEW_VERSION" ] &&
+  [ "$(cat "$MARKER" 2>/dev/null)" = "$COMMIT" ]; then
+  say "Dictate is up to date"
+  exit 0
+fi
+
 # ---- 5. Build -----------------------------------------------------------------
 say "Installing frontend dependencies"
 (cd app && npm ci --no-audit --no-fund)
@@ -426,6 +449,30 @@ Terminal=false
 EOF
       echo "Installed: $HOME/.local/bin/Dictate.AppImage" ;;
   esac
+fi
+
+# ---- 8. Check the installed app, then delete the build ---------------------------
+say "Checking the installed app"
+case "$BUNDLES" in
+  app)
+    codesign --verify --deep --strict "$TARGET" || die "the installed app is damaged. The build files are kept; run this again"
+    [ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$TARGET/Contents/Info.plist")" = "$NEW_VERSION" ] ||
+      die "the installed app is not version $NEW_VERSION. The build files are kept" ;;
+  deb)
+    [ "$(dpkg-query -W -f='${Version}' dictate)" = "$NEW_VERSION" ] && [ -z "$(dpkg --verify dictate)" ] ||
+      die "the installed package is damaged or not version $NEW_VERSION. The build files are kept" ;;
+  rpm)
+    [ "$(rpm -q --qf '%{VERSION}' dictate)" = "$NEW_VERSION" ] && rpm -V dictate ||
+      die "the installed package is damaged or not version $NEW_VERSION. The build files are kept" ;;
+  appimage)
+    cmp -s "$ARTIFACT" "$HOME/.local/bin/Dictate.AppImage" || die "the copy is not complete. The build files are kept" ;;
+esac
+if [ -n "$COMMIT" ]; then echo "$COMMIT" > "$MARKER"; fi
+if [ "$KEEP" = 0 ]; then
+  say "Deleting the build files and downloaded dependencies"
+  freed="$(du -shc "${BUILD_FILES[@]}" 2>/dev/null | tail -n1 | cut -f1 || true)"
+  rm -rf "${BUILD_FILES[@]}"
+  echo "Freed $freed"
 fi
 
 say "Dictate $NEW_VERSION is installed"
